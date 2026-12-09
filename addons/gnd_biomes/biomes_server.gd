@@ -52,6 +52,11 @@ const HIGH_QUALITY_PARAMETER: StringName = &"gnd_high_quality_foliage"
 ## The global shader parameter of the far canopy (BiomesFarCanopy, far_canopy.gdshader): from how far
 ## it shows - where the trees of the layer with far_canopy end [m]
 const CANOPY_BEGIN_PARAMETER: StringName = &"gnd_canopy_begin"
+## The far canopy's distance until a layer with far_canopy sets it [m]: past any world's trees, the
+## canopy not shown under them
+const CANOPY_BEGIN_DEFAULT: float = 10000.0
+## The camera's position of none (_camera_position())
+const NO_CAMERA: Vector3 = Vector3(INF, INF, INF)
 
 enum MaskChannel { RED, GREEN, BLUE, ALPHA, LUMINANCE }
 ## A model part's shadow: as the biome's shadow_casting says, none (its entry's shadow_scene casts
@@ -149,7 +154,7 @@ func _ready() -> void:
     # project that does not declare it
     if not ProjectSettings.has_setting("shader_globals/" + CANOPY_BEGIN_PARAMETER):
         RenderingServer.global_shader_parameter_add(CANOPY_BEGIN_PARAMETER,
-                RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
+                RenderingServer.GLOBAL_VAR_TYPE_FLOAT, CANOPY_BEGIN_DEFAULT)
     _timer = Timer.new()
     _timer.wait_time = STREAM_INTERVAL
     _timer.timeout.connect(_stream)
@@ -292,16 +297,16 @@ func _destroy_grid(grass: Grass) -> void:
 ## Every frame while there is grass: a grid the camera moved a metre away from is placed around it
 ## again, and the process material told the terrain's maps (Terrain3D's particle example)
 func _follow_camera() -> void:
-    var camera: Camera3D = _get_camera()
-    if not camera:
+    var camera: Vector3 = _camera_position()
+    if camera == NO_CAMERA:
         return
     for grass: Grass in _grasses.values():
-        if grass.particles.is_empty() or grass.last_position.distance_squared_to(camera.global_position) <= 1.0:
+        if grass.particles.is_empty() or grass.last_position.distance_squared_to(camera) <= 1.0:
             continue
-        grass.last_position = camera.global_position
+        grass.last_position = camera
         var config: Dictionary = grass.config
         var spacing: float = config["instance_spacing"]
-        var position: Vector3 = camera.global_position.snapped(Vector3.ONE)
+        var position: Vector3 = camera.snapped(Vector3.ONE)
         for index: int in grass.particles.size():
             var snap: Vector3 = Vector3(position.x, 0.0, position.z).snapped(Vector3.ONE) + grass.offsets[index]
             var cell: Transform3D = Transform3D(Basis.IDENTITY, (snap / spacing).round() * spacing)
@@ -456,20 +461,27 @@ func _drop_chunk(scatter: Scatter, coords: Vector2i) -> void:
     scatter.chunks.erase(coords)
 
 
-## The camera the biomes grow around: the editor's 3D view in the editor, the viewport's in the game
-func _get_camera() -> Camera3D:
+## Where the camera the biomes grow around is (NO_CAMERA of none): the scenery's streaming camera
+## where libreloaded's SceneryStreamingServer has one - a view in a SubViewport too -, else Godot's
+## editor's 3D view in the editor, the viewport's in the game
+func _camera_position() -> Vector3:
+    var streaming: Object = Engine.get_singleton(&"SceneryStreamingServer") \
+            if Engine.has_singleton(&"SceneryStreamingServer") else null
+    if streaming and streaming.streaming_has_camera():
+        return streaming.streaming_get_camera_position()
+    var camera: Camera3D = get_viewport().get_camera_3d()
     if Engine.is_editor_hint():
         # through Engine: an exported game has no EditorInterface and the script would not parse there
         var editor_viewport: SubViewport = Engine.get_singleton("EditorInterface").get_editor_viewport_3d(0)
-        return editor_viewport.get_camera_3d() if editor_viewport else null
-    return get_viewport().get_camera_3d()
+        camera = editor_viewport.get_camera_3d() if editor_viewport else null
+    return camera.global_position if camera else NO_CAMERA
 
 
 ## The timer's work: every biome's chunks planned around the camera, the ready ones built, the far
 ## ones dropped, the density of the near ones set
 func _stream() -> void:
-    var camera: Camera3D = _get_camera()
-    if not camera or _scatters.is_empty():
+    var camera: Vector3 = _camera_position()
+    if camera == NO_CAMERA or _scatters.is_empty():
         return
     for scatter: Scatter in _scatters.values():
         if scatter.entries.is_empty() or not scatter.config.get("streaming_enabled", true) or not scatter.scenario.is_valid():
@@ -477,7 +489,7 @@ func _stream() -> void:
         if not scatter.high_quality == _high_quality:
             scatter.high_quality = _high_quality
             _apply_shadows(scatter)
-        _stream_scatter(scatter, camera.global_position)
+        _stream_scatter(scatter, camera)
         if scatter.config.get("far_canopy", false):
             var begin: float = _generation_distance(scatter.config)
             if not begin == _canopy_begin:
