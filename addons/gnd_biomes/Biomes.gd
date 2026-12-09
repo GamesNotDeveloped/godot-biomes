@@ -226,6 +226,7 @@ func _enter_tree() -> void:
     BiomesServer.scatter_set_transform(_rid, global_transform)
     BiomesServer.scatter_set_terrain(_rid, terrain)
     BiomesServer.scatter_configure(_rid, get_config(), _get_mask_image() if mask_enabled else null)
+    BiomesServer.scatter_set_visible(_rid, is_visible_in_tree())
     set_notify_transform(true)
     _connect_entries()
     _connect_terrain()
@@ -246,6 +247,9 @@ func _notification(what: int) -> void:
         NOTIFICATION_ENTER_WORLD:
             if _rid.is_valid():
                 BiomesServer.scatter_set_scenario(_rid, get_world_3d().scenario, get_world_3d().space)
+        NOTIFICATION_VISIBILITY_CHANGED:
+            if _rid.is_valid():
+                BiomesServer.scatter_set_visible(_rid, is_visible_in_tree())
 
 
 ## The node's settings as BiomesServer grows them

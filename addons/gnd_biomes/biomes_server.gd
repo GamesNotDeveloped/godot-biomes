@@ -76,6 +76,8 @@ class Grass:
     var particles: Array[RID] = []
     var instances: Array[RID] = []
     var offsets: Array[Vector3] = []
+    ## Drawn - its node visible (grass_set_visible())
+    var visible: bool = true
     ## Where the camera was when the grid was last placed; INF: not placed yet
     var last_position: Vector3 = Vector3.INF
 
@@ -116,6 +118,8 @@ class Scatter:
     var center: Vector2i = Vector2i.MAX
     var next: int = 0
     var high_quality: bool = true
+    ## Drawn - its node visible (scatter_set_visible()); hidden, it grows no chunk
+    var visible: bool = true
 
 
 var _scatters: Dictionary = {}
@@ -193,6 +197,14 @@ func grass_set_scenario(rid: RID, scenario: RID) -> void:
         RenderingServer.instance_set_scenario(instance, scenario)
 
 
+## The grass drawn or hidden, as its node is visible
+func grass_set_visible(rid: RID, visible: bool) -> void:
+    var grass: Grass = _grasses.get(rid)
+    grass.visible = visible
+    for instance: RID in grass.instances:
+        RenderingServer.instance_set_visible(instance, visible)
+
+
 ## The Terrain3D the blades grow on (its maps placing them, its textures choosing where); its maps
 ## made again - regions streamed in or out - are read again at once
 func grass_set_terrain(rid: RID, terrain: Node3D) -> void:
@@ -262,6 +274,7 @@ func _create_grid(grass: Grass) -> void:
             RenderingServer.particles_set_pre_process_time(particles, 1.0 / float(fixed_fps))
             RenderingServer.particles_set_emitting(particles, true)
             var instance: RID = RenderingServer.instance_create2(particles, grass.scenario)
+            RenderingServer.instance_set_visible(instance, grass.visible)
             RenderingServer.instance_geometry_set_cast_shadows_setting(instance, config["shadow_mode"])
             if config["mesh_material_override"]:
                 RenderingServer.instance_geometry_set_material_override(instance, config["mesh_material_override"].get_rid())
@@ -373,6 +386,14 @@ func scatter_set_scenario(rid: RID, scenario: RID, space: RID) -> void:
             RenderingServer.instance_set_scenario(instance, scenario)
 
 
+## The biome drawn or hidden, as its node is visible: hidden, its chunks are not drawn and no chunk
+## grows (_stream())
+func scatter_set_visible(rid: RID, visible: bool) -> void:
+    var scatter: Scatter = _scatters.get(rid)
+    scatter.visible = visible
+    _apply_shadows(scatter)
+
+
 ## Where the biome's area is centred: its node's global transform
 func scatter_set_transform(rid: RID, transform: Transform3D) -> void:
     var scatter: Scatter = _scatters.get(rid)
@@ -481,7 +502,8 @@ func _stream() -> void:
         return
     var trees: float = 0.0
     for scatter: Scatter in _scatters.values():
-        if scatter.entries.is_empty() or not scatter.config.get("streaming_enabled", true) or not scatter.scenario.is_valid():
+        if scatter.entries.is_empty() or not scatter.config.get("streaming_enabled", true) or not scatter.scenario.is_valid() \
+                or not scatter.visible:
             continue
         if not scatter.high_quality == _high_quality:
             scatter.high_quality = _high_quality
@@ -978,9 +1000,11 @@ func _shadows(scatter: Scatter) -> RenderingServer.ShadowCastingSetting:
 
 
 ## An instance's shadow by its part's [param shadow]: the biome's, none, or the shadow alone - hidden
-## when the biome casts none (a shadows-only instance cast none is drawn as it is)
+## when the biome casts none (a shadows-only instance cast none is drawn as it is); every one hidden
+## while the biome is (scatter_set_visible())
 func _apply_part_shadow(scatter: Scatter, instance: RID, shadow: PartShadow) -> void:
     var casting: RenderingServer.ShadowCastingSetting = _shadows(scatter)
+    RenderingServer.instance_set_visible(instance, scatter.visible)
     match shadow:
         PartShadow.CAST:
             RenderingServer.instance_geometry_set_cast_shadows_setting(instance, casting)
@@ -988,7 +1012,8 @@ func _apply_part_shadow(scatter: Scatter, instance: RID, shadow: PartShadow) -> 
             RenderingServer.instance_geometry_set_cast_shadows_setting(instance, RenderingServer.SHADOW_CASTING_SETTING_OFF)
         PartShadow.ONLY:
             RenderingServer.instance_geometry_set_cast_shadows_setting(instance, RenderingServer.SHADOW_CASTING_SETTING_SHADOWS_ONLY)
-            RenderingServer.instance_set_visible(instance, not casting == RenderingServer.SHADOW_CASTING_SETTING_OFF)
+            RenderingServer.instance_set_visible(instance, scatter.visible
+                    and not casting == RenderingServer.SHADOW_CASTING_SETTING_OFF)
 
 
 func _apply_shadows(scatter: Scatter) -> void:

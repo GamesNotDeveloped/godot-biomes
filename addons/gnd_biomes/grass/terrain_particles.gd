@@ -157,6 +157,7 @@ func _enter_tree() -> void:
 	BiomesServer.grass_set_scenario(_rid, get_world_3d().scenario)
 	BiomesServer.grass_configure(_rid, get_config())
 	BiomesServer.grass_set_terrain(_rid, terrain)
+	BiomesServer.grass_set_visible(_rid, is_visible_in_tree())
 
 
 func _exit_tree() -> void:
@@ -167,6 +168,8 @@ func _exit_tree() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_ENTER_WORLD and _rid.is_valid():
 		BiomesServer.grass_set_scenario(_rid, get_world_3d().scenario)
+	if what == NOTIFICATION_VISIBILITY_CHANGED and _rid.is_valid():
+		BiomesServer.grass_set_visible(_rid, is_visible_in_tree())
 
 
 ## The node's settings as BiomesServer grows them
