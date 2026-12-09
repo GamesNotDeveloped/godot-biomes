@@ -7,7 +7,8 @@ extends Node
 ##   its points, on a terrain stood on it and their MultiMeshes' buffers too, from the maps of its
 ##   regions taken for the task (_terrain_job()) - and drawn as MultiMeshes (a near one and a
 ##   billboard one per model part) on the main thread; the chunks are planned on a timer
-##   (STREAM_INTERVAL), never per frame. How far the trees reach is told (trees_distance_changed,
+##   (STREAM_INTERVAL), never per frame, around the camera the project tells (camera_set_position())
+##   or the viewport's. How far the trees reach is told (trees_distance_changed,
 ##   trees_get_distance()): a world's far canopy shows from there - the world's, not the biomes';
 ## - grass (BiomesGrass: blades - grass, grain - on textures of its terrain; grass_create(),
 ##   grass_configure()): a grid of GPU particles placed by the process material from the terrain's
@@ -129,6 +130,10 @@ var _timer: Timer
 var _high_quality: bool = true
 ## How far the scatters grow [m], the farthest of them: where the trees end; 0 while none grows
 var _trees_distance: float = 0.0
+## Where the camera is, as the project tells it (camera_set_position()); NO_CAMERA: the viewport's
+var _camera_position_told: Vector3 = NO_CAMERA
+## How far the project draws its scene [m] (draw_distance_set()); 0 while it tells none
+var _draw_distance: float = 0.0
 ## The chunks the worker threads have done, to be made: [scatter, coords, generation] - made a
 ## frame's CHUNK_MAKE_BUDGET_USEC at a time while there are any (_make_done_chunks())
 var _done: Array[Array] = []
@@ -148,6 +153,19 @@ func is_high_quality() -> bool:
 ## How far the scatters grow [m], the farthest of them: where the trees end; 0 while none grows
 func trees_get_distance() -> float:
     return _trees_distance
+
+
+## Where the camera the biomes grow around is from now on - told as it moves by whoever knows (a
+## view the viewport's camera is not, in a SubViewport); NO_CAMERA: the viewport's camera again, or the
+## editor's 3D view in the editor
+func camera_set_position(position: Vector3) -> void:
+    _camera_position_told = position
+
+
+## How far the project draws its scene [m]: a biome following it (follow_draw_distance) grows that far,
+## up to its cap; 0: none told, such a biome grows to its cap
+func draw_distance_set(distance: float) -> void:
+    _draw_distance = distance
 
 
 func _ready() -> void:
@@ -478,14 +496,11 @@ func _drop_chunk(scatter: Scatter, coords: Vector2i) -> void:
     scatter.chunks.erase(coords)
 
 
-## Where the camera the biomes grow around is (NO_CAMERA of none): the scenery's streaming camera
-## where libreloaded's SceneryStreamingServer has one - a view in a SubViewport too -, else Godot's
-## editor's 3D view in the editor, the viewport's in the game
+## Where the camera the biomes grow around is (NO_CAMERA of none): the one told
+## (camera_set_position()), else Godot's editor's 3D view in the editor, the viewport's in the game
 func _camera_position() -> Vector3:
-    var streaming: Object = Engine.get_singleton(&"SceneryStreamingServer") \
-            if Engine.has_singleton(&"SceneryStreamingServer") else null
-    if streaming and streaming.streaming_has_camera():
-        return streaming.streaming_get_camera_position()
+    if not _camera_position_told == NO_CAMERA:
+        return _camera_position_told
     var camera: Camera3D = get_viewport().get_camera_3d()
     if Engine.is_editor_hint():
         # through Engine: an exported game has no EditorInterface and the script would not parse there
@@ -515,11 +530,12 @@ func _stream() -> void:
         trees_distance_changed.emit(trees)
 
 
-## How far the biome's chunks grow from the camera [m]
-static func _generation_distance(config: Dictionary) -> float:
-    if config["follow_draw_distance"] and Engine.has_singleton(&"SceneryStreamingServer"):
-        return minf(Engine.get_singleton(&"SceneryStreamingServer").streaming_get_draw_distance(),
-                config["max_generation_distance_cap"])
+## How far the biome's chunks grow from the camera [m]: following the draw distance told
+## (draw_distance_set()) up to its cap, to the cap while none is told
+func _generation_distance(config: Dictionary) -> float:
+    if config["follow_draw_distance"]:
+        return minf(_draw_distance, config["max_generation_distance_cap"]) if _draw_distance > 0.0 \
+                else config["max_generation_distance_cap"]
     return config["max_generation_distance"]
 
 

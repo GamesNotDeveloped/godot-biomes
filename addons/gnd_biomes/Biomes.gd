@@ -57,8 +57,8 @@ var _terrain_edit_timer: Timer
         max_generation_distance = maxf(value, 10.0)
         _queue_configure()
 
-## the generation distance follows the scenery draw distance
-## (SceneryStreamingServer of libmaszyna), up to max_generation_distance_cap
+## the generation distance follows the draw distance the project tells (BiomesServer.draw_distance_set()),
+## up to max_generation_distance_cap
 @export var follow_draw_distance := false:
     set(value):
         follow_draw_distance = value
