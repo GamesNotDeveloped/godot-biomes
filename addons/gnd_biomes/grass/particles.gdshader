@@ -131,6 +131,35 @@ mat3 align_to_vector(vec3 normal) {
 	return mat3(tangent, normal, bitangent);
 }
 
+// The blade as far as it is from the camera: wider and lower farther off, none beyond max_dist. Done at
+// every process step, not at start(): a cell of the grid is restarted only as it moves to another place
+// of the window about the camera, not as the camera moves. placed: the blade's place and its height
+// scale, shaped: its orientation's x and z (a unit vector) and its width and depth scales - start()'s.
+void shape_by_distance(inout mat4 transform, inout vec4 custom, vec4 placed, vec4 shaped) {
+	float dist = length(camera_position - placed.xyz);
+	// a blade of no size (a patch's gap), filtered out by start() (its place not a number) or beyond the
+	// distance: drawn as a degenerate triangle
+	if (placed.w <= 0.0 || !(dist <= max_dist)) {
+		transform[3].xyz = vec3(100000.0, 0. / 0., 100000.0);
+		return;
+	}
+	float width = 1.0 + 3.0 * smoothstep(0., max_dist, dist);
+	float fade = 1.0 - smoothstep(max_dist * distance_fade_ammount, max_dist + 0.0001, dist) + 0.001;
+	vec3 scale = vec3(shaped.z * width, placed.w, shaped.w * width);
+	vec3 offset = position_offset * scale * fade;
+	if (align_to_normal) {
+		vec3 orientation = vec3(shaped.x, sqrt(max(1.0 - dot(shaped.xy, shaped.xy), 0.0)), shaped.y);
+		offset = align_to_vector(orientation) * offset;
+	}
+	// the columns keep their directions (the rotation and the alignment), their lengths the scales
+	transform[0].xyz = normalize(transform[0].xyz) * scale.x;
+	transform[1].xyz = normalize(transform[1].xyz) * scale.y * fade;
+	transform[2].xyz = normalize(transform[2].xyz) * scale.z;
+	transform[3].xyz = placed.xyz + offset;
+	// the height scale pre-rotation
+	custom.a = scale.y * fade;
+}
+
 void start() {
 	// Create centered a grid
 	vec3 pos = vec3(float(INDEX % instance_rows), 0.0, float(INDEX / instance_rows)) - float(instance_rows >> 1u);
@@ -203,23 +232,17 @@ void start() {
 	float noise = textureLod(main_noise, uv, 0.0).r;
 	float clods = smoothstep(clod_min_threshold, clod_max_threshold, noise) * clod_scale_boost;
 	float patch = smoothstep(patch_min_threshold, patch_max_threshold, noise);
-	float width_modifier = 1.0 + 3.0 * smoothstep(0., max_dist, length(camera_position - pos));
 
-	// Calculate scale
+	// Calculate scale - widened and faded by the distance in shape_by_distance()
 	vec3 scale = vec3(
-		mix(min_scale.x, max_scale.x, r.x) * width_modifier,
+		mix(min_scale.x, max_scale.x, r.x),
 		mix(min_scale.y, max_scale.y, r.y) + clods,
-		mix(min_scale.z, max_scale.z, r.z) * width_modifier) * patch;
-
-	// Apply scale to offset
-	vec3 offset = position_offset * scale;
+		mix(min_scale.z, max_scale.z, r.z)) * patch;
 
 	// Apply normal orientation
 	if (align_to_normal) {
 		orientation = mix(orientation, w_normal, normal_strength);
-		mat3 alignment = align_to_vector(orientation);
-		offset = alignment * offset;
-		TRANSFORM = mat4(alignment);
+		TRANSFORM = mat4(align_to_vector(orientation));
 	}
 
 	// Apply rotation around orientation
@@ -273,30 +296,19 @@ void start() {
 		pos.xz = vec2(100000.0);
 	}
 
-	if (length(camera_position - pos) > max_dist) {
-		pos.y = 0. / 0.;
-		pos.xz = vec2(100000.0);
-	} else {
-		float fade_factor = 1.0 - smoothstep(max_dist * distance_fade_ammount, max_dist + 0.0001, length(camera_position - pos)) + 0.001;
-		scale.y *= fade_factor;
-		offset *= fade_factor;
-	}
-
-	// Apply scale
-	TRANSFORM[0] *= scale.x;
-	TRANSFORM[1] *= scale.y;
-	TRANSFORM[2] *= scale.z;
-
-	// Apply the position
-	TRANSFORM[3].xyz = pos.xyz + offset;
+	// The blade as start() places it, shaped by the distance at every step (shape_by_distance()): the
+	// alignment's normal is not of unit length, the height carries it as the alignment's column does
+	USERDATA1 = vec4(pos, scale.y * length(orientation));
+	vec3 unit_orientation = normalize(orientation);
+	USERDATA2 = vec4(unit_orientation.x, unit_orientation.z, scale.x, scale.z);
 
 	// Save Fixed 2 Random values for Reg/Green color randomness
 	CUSTOM.rg = r.rg;
-	// Save Y component scale pre-rotation
-	CUSTOM[3] = scale.y;
+	shape_by_distance(TRANSFORM, CUSTOM, USERDATA1, USERDATA2);
 }
 
 void process() {
+	shape_by_distance(TRANSFORM, CUSTOM, USERDATA1, USERDATA2);
 	// Extract world space UV from Transform Matrix
 	vec2 uv = (TRANSFORM[3].xz + CUSTOM.rg * wind_dithering) * noise_scale;
 	// Scaled wind noise, updated per instance, at process FPS. Passed to Vertex()
