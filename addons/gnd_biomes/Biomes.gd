@@ -4,10 +4,8 @@ extends Node3D
 ## A kind of biome: models (BiomeScatterEntry) scattered over an area, on a texture of its terrain.
 ## The node describes it; BiomesServer grows it - around the camera, in the editor and in the game
 ## alike. Every change of the node's settings is handed to the server (get_config()), which grows
-## the biome again. The node also sets its terrain's far look of the texture it grows on
-## (far_ground) and keeps the mask painted in the editor (BiomesPanel).
-
-const FAR_GROUND: Script = preload("./far_ground.gd")
+## the biome again. The node also keeps the mask painted in the editor (BiomesPanel). How its ground
+## looks from afar is the terrain's, not the biome's.
 
 enum MaskChannel {
     RED,
@@ -75,23 +73,19 @@ var _terrain_edit_timer: Timer
 @export var terrain: Node3D:
     set(value):
         _disconnect_terrain()
-        _clear_far_ground()
         terrain = value
         _connect_terrain()
         notify_property_list_changed()
         if _rid.is_valid():
             BiomesServer.scatter_set_terrain(_rid, terrain)
-        _apply_far_ground()
 
 ## the texture of the terrain the instances grow on (its Terrain3D texture, picked
 ## by name); -1 anywhere. What is painted on the terrain in the editor is followed: the chunks under
 ## a brush stroke are made again once the stroke has ended (TERRAIN_EDIT_SETTLE_MSEC).
 @export var terrain_texture: int = TERRAIN_TEXTURE_ANYWHERE:
     set(value):
-        _clear_far_ground()
         terrain_texture = value
         _queue_configure()
-        _apply_far_ground()
 
 ## what counts where the terrain's autoshader is on (TerrainAutoshader)
 @export var terrain_autoshader: TerrainAutoshader = TerrainAutoshader.AUTOSHADER_TEXTURE:
@@ -159,54 +153,6 @@ var _terrain_edit_timer: Timer
         _queue_configure()
 
 @export_subgroup("")
-
-@export_group("Far Ground")
-## the ground the layer grows on (terrain_texture) drawn far away as Far Texture -
-## its own texture without one - toned by Far Tint, fading in from Far Start to Far End [m from the camera],
-## so a forest's floor looks like its trees where they are billboards; the terrain's material is set
-## to terrain3d_far.gdshader (BiomesFarGround)
-@export var far_ground := false:
-    set(value):
-        _clear_far_ground()
-        far_ground = value
-        _apply_far_ground()
-
-@export var far_texture: Texture2D:
-    set(value):
-        far_texture = value
-        _apply_far_ground()
-
-## multiplies Far Texture - white leaves it as it is
-@export var far_tint := Color.WHITE:
-    set(value):
-        far_tint = value
-        _apply_far_ground()
-
-@export_range(0.0, 5000.0, 1.0, "or_greater") var far_start: float = 80.0:
-    set(value):
-        far_start = value
-        _apply_far_ground()
-
-@export_range(0.0, 5000.0, 1.0, "or_greater") var far_end: float = 250.0:
-    set(value):
-        far_end = value
-        _apply_far_ground()
-
-## the forest's shape past where its trees are drawn: a roof of Far Texture at the height of the
-## trees over the ground the layer grows on, walled by the trees' billboard where it ends - baked
-## with a world's far terrain (BiomesFarCanopy), shown from where this layer's trees end
-@export var far_canopy := false:
-    set(value):
-        far_canopy = value
-        _queue_configure()
-
-## the far canopy's roof: the forest seen from afar on a tile Far Canopy Tile wide, with its clumps
-## and gaps (the Biomes panel's Generate Canopy); without one the roof is Far Texture as the terrain
-## lays it
-@export var far_canopy_texture: Texture2D
-
-## the side of Far Canopy Texture's tile [m]
-@export_range(10.0, 1024.0, 1.0, "or_greater") var far_canopy_tile: float = 128.0
 
 @export_group("Collision")
 @export_range(0.1, 1024.0, 0.1, "or_greater") var chunk_size: float = 16.0:
@@ -283,7 +229,6 @@ func _enter_tree() -> void:
     set_notify_transform(true)
     _connect_entries()
     _connect_terrain()
-    _apply_far_ground()
 
 
 func _exit_tree() -> void:
@@ -333,7 +278,6 @@ func get_config() -> Dictionary:
         "mask_threshold": mask_threshold,
         "mask_inverse": mask_inverse,
         "mask_affects_density": mask_affects_density,
-        "far_canopy": far_canopy,
     }
 
 
@@ -378,26 +322,6 @@ func _validate_property(property: Dictionary) -> void:
                 names.append("%s:%d" % [texture.name, texture.id])
     property.hint = PROPERTY_HINT_ENUM
     property.hint_string = ",".join(names)
-
-
-## the terrain's material drawing the ground of terrain_texture as Far Texture /
-## its own texture, toned, far away (far_ground); a layer growing anywhere has no ground of its own
-func _apply_far_ground() -> void:
-    if not far_ground or not _has_far_ground_terrain():
-        return
-    FAR_GROUND.apply(terrain.material, terrain_texture, far_texture, far_tint, far_start, far_end)
-
-
-## the far look this layer set goes, before far_ground, terrain or terrain_texture
-## change - from the values it was set with, so a reloaded script clears it as well
-func _clear_far_ground() -> void:
-    if far_ground and _has_far_ground_terrain():
-        FAR_GROUND.clear(terrain.material, terrain_texture)
-
-
-func _has_far_ground_terrain() -> bool:
-    return is_inside_tree() and terrain != null and terrain.get("material") != null \
-            and terrain_texture != TERRAIN_TEXTURE_ANYWHERE
 
 
 ## in the editor the painting of the terrain is followed (_on_terrain_edited())

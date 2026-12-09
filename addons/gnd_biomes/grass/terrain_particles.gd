@@ -3,8 +3,7 @@
 # Terrain3D's extras/particle_example, as a kind of biome: blades - grass, grain - growing on the
 # textures of its terrain ticked in terrain_textures, read as a Biomes reads them. The node describes
 # it; BiomesServer grows it (a grid of GPU particles following the camera) - every change of the
-# settings is handed to the server (get_config()). The node also sets its terrain's far look of the
-# first texture it grows on (far_ground).
+# settings is handed to the server (get_config()). How its ground looks from afar is the terrain's.
 
 @tool
 class_name BiomesGrass
@@ -15,21 +14,17 @@ extends Node3D
 ## Auto set if attached as a child of a Terrain3D node
 @export var terrain: Terrain3D:
 	set(value):
-		_clear_far_ground()
 		terrain = value
 		notify_property_list_changed()
 		if _rid.is_valid():
 			BiomesServer.grass_set_terrain(_rid, terrain)
-		_apply_far_ground()
 
 
 ## the terrain's textures the instances grow on, ticked by name (a bit per
 ## texture id, the shader's allowed_ids)
 @export_custom(PROPERTY_HINT_FLAGS, "") var terrain_textures: int = 1:
 	set(value):
-		_clear_far_ground()
 		terrain_textures = value
-		_apply_far_ground()
 		_queue_configure()
 
 ## what counts where the terrain's autoshader is on (Biomes.TerrainAutoshader)
@@ -43,31 +38,6 @@ extends Node3D
 	set(value):
 		terrain_overlay = value
 		_queue_configure()
-
-
-@export_group("Far Ground")
-## past where the layer is drawn its ground is drawn as Far Texture - its own
-## without one - so a field of grain stays a field of grain far away: the layer sets the terrain's
-## material to terrain3d_far.gdshader with its first texture of terrain_textures, from where it starts
-## fading out to its reach (min_draw_distance)
-@export var far_ground: bool = false:
-	set(value):
-		_clear_far_ground()
-		far_ground = value
-		_apply_far_ground()
-
-@export var far_texture: Texture2D:
-	set(value):
-		far_texture = value
-		_apply_far_ground()
-
-## multiplies Far Texture - white leaves it as it is
-@export var far_tint: Color = Color.WHITE:
-	set(value):
-		far_tint = value
-		_apply_far_ground()
-
-@export_group("")
 
 
 ## Distance between instances
@@ -157,10 +127,6 @@ extends Node3D
 
 #endregion
 
-## the far look of the terrain under the layer (far_ground)
-const FAR_GROUND: Script = preload("../far_ground.gd")
-
-
 ## The grass in BiomesServer while the node is in the tree
 var _rid: RID
 var _configure_queued: bool = false
@@ -191,7 +157,6 @@ func _enter_tree() -> void:
 	BiomesServer.grass_set_scenario(_rid, get_world_3d().scenario)
 	BiomesServer.grass_configure(_rid, get_config())
 	BiomesServer.grass_set_terrain(_rid, terrain)
-	_apply_far_ground()
 
 
 func _exit_tree() -> void:
@@ -236,33 +201,3 @@ func _configure() -> void:
 	_configure_queued = false
 	if _rid.is_valid():
 		BiomesServer.grass_configure(_rid, get_config())
-
-
-## the terrain's material drawing this layer's ground as Far Texture / its own,
-## past the layer's reach (far_ground)
-func _apply_far_ground() -> void:
-	var texture_id: int = _far_texture_id()
-	if not far_ground or texture_id < 0:
-		return
-	var reach: float = float(cell_width * grid_width) * 0.5
-	FAR_GROUND.apply(terrain.material, texture_id, far_texture, far_tint,
-			reach * float(process_material.get_shader_parameter("distance_fade_ammount")), reach)
-
-
-## the far look this layer set goes, before far_ground, terrain or terrain_textures
-## change - from the values it was set with, so a reloaded script clears it as well
-func _clear_far_ground() -> void:
-	var texture_id: int = _far_texture_id()
-	if far_ground and texture_id >= 0:
-		FAR_GROUND.clear(terrain.material, texture_id)
-
-
-## the first texture the layer grows on, whose far look it sets (-1 none or no
-## terrain to set it on)
-func _far_texture_id() -> int:
-	if not terrain or not terrain.material or not is_inside_tree():
-		return -1
-	for id: int in Terrain3DAssets.MAX_TEXTURES:
-		if terrain_textures & (1 << id):
-			return id
-	return -1

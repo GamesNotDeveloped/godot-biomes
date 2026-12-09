@@ -7,12 +7,14 @@ extends Node
 ##   its points, on a terrain stood on it and their MultiMeshes' buffers too, from the maps of its
 ##   regions taken for the task (_terrain_job()) - and drawn as MultiMeshes (a near one and a
 ##   billboard one per model part) on the main thread; the chunks are planned on a timer
-##   (STREAM_INTERVAL), never per frame. Where a forest's
-##   trees end its canopy baked with the world (BiomesFarCanopy) shows: its layer's distance is
-##   CANOPY_BEGIN_PARAMETER;
+##   (STREAM_INTERVAL), never per frame. How far the trees reach is told (trees_distance_changed,
+##   trees_get_distance()): a world's far canopy shows from there - the world's, not the biomes';
 ## - grass (BiomesGrass: blades - grass, grain - on textures of its terrain; grass_create(),
 ##   grass_configure()): a grid of GPU particles placed by the process material from the terrain's
 ##   maps, moved after the camera - the one thing looked at every frame, while there is grass.
+
+## How far the scatters grow changed [m]: where the trees end (trees_get_distance())
+signal trees_distance_changed(distance: float)
 
 const BILLBOARD_SHADER: Shader = preload("./billboard.gdshader")
 ## How often the camera is looked at and the chunks planned [s]
@@ -49,12 +51,6 @@ const PARTICLES_LIFETIME: float = 600.0
 const REGION_MAP_SIZE: int = 32
 ## The project's global shader parameter that turns the biomes' shadows off when false
 const HIGH_QUALITY_PARAMETER: StringName = &"gnd_high_quality_foliage"
-## The global shader parameter of the far canopy (BiomesFarCanopy, far_canopy.gdshader): from how far
-## it shows - where the trees of the layer with far_canopy end [m]
-const CANOPY_BEGIN_PARAMETER: StringName = &"gnd_canopy_begin"
-## The far canopy's distance until a layer with far_canopy sets it [m]: past any world's trees, the
-## canopy not shown under them
-const CANOPY_BEGIN_DEFAULT: float = 10000.0
 ## The camera's position of none (_camera_position())
 const NO_CAMERA: Vector3 = Vector3(INF, INF, INF)
 
@@ -127,8 +123,8 @@ var _scatters: Dictionary = {}
 var _grasses: Dictionary = {}
 var _timer: Timer
 var _high_quality: bool = true
-## The far canopy's distance set last (CANOPY_BEGIN_PARAMETER)
-var _canopy_begin: float = -1.0
+## How far the scatters grow [m], the farthest of them: where the trees end; 0 while none grows
+var _trees_distance: float = 0.0
 ## The chunks the worker threads have done, to be made: [scatter, coords, generation] - made a
 ## frame's CHUNK_MAKE_BUDGET_USEC at a time while there are any (_make_done_chunks())
 var _done: Array[Array] = []
@@ -145,16 +141,16 @@ func is_high_quality() -> bool:
     return _high_quality
 
 
+## How far the scatters grow [m], the farthest of them: where the trees end; 0 while none grows
+func trees_get_distance() -> float:
+    return _trees_distance
+
+
 func _ready() -> void:
     # as the project declares it; RenderingServer.global_shader_parameter_get() is the editor's alone
     # (in a game it logs an error at every call)
     var declared: Variant = ProjectSettings.get_setting("shader_globals/" + HIGH_QUALITY_PARAMETER)
     _high_quality = bool(declared.get("value", true)) if declared is Dictionary else true
-    # the far canopy's shader reads it: there before any world's far terrain is loaded, in a
-    # project that does not declare it
-    if not ProjectSettings.has_setting("shader_globals/" + CANOPY_BEGIN_PARAMETER):
-        RenderingServer.global_shader_parameter_add(CANOPY_BEGIN_PARAMETER,
-                RenderingServer.GLOBAL_VAR_TYPE_FLOAT, CANOPY_BEGIN_DEFAULT)
     _timer = Timer.new()
     _timer.wait_time = STREAM_INTERVAL
     _timer.timeout.connect(_stream)
@@ -483,6 +479,7 @@ func _stream() -> void:
     var camera: Vector3 = _camera_position()
     if camera == NO_CAMERA or _scatters.is_empty():
         return
+    var trees: float = 0.0
     for scatter: Scatter in _scatters.values():
         if scatter.entries.is_empty() or not scatter.config.get("streaming_enabled", true) or not scatter.scenario.is_valid():
             continue
@@ -490,11 +487,10 @@ func _stream() -> void:
             scatter.high_quality = _high_quality
             _apply_shadows(scatter)
         _stream_scatter(scatter, camera)
-        if scatter.config.get("far_canopy", false):
-            var begin: float = _generation_distance(scatter.config)
-            if not begin == _canopy_begin:
-                _canopy_begin = begin
-                RenderingServer.global_shader_parameter_set(CANOPY_BEGIN_PARAMETER, begin)
+        trees = maxf(trees, _generation_distance(scatter.config))
+    if not trees == _trees_distance:
+        _trees_distance = trees
+        trees_distance_changed.emit(trees)
 
 
 ## How far the biome's chunks grow from the camera [m]
