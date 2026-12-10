@@ -27,6 +27,13 @@ extends Node3D
 		terrain_textures = value
 		_queue_configure()
 
+## the biome values of the mask areas this grass grows on (mask_area_set()): bit v set for the R value v of a pixel.
+## A pixel of value AUTO (0) is the ground's to decide, as with no mask area.
+@export var mask_values: int = 0:
+	set(value):
+		mask_values = value
+		_queue_configure()
+
 ## what counts where the terrain's autoshader is on (Biomes.TerrainAutoshader)
 @export var terrain_autoshader: Biomes.TerrainAutoshader = Biomes.TerrainAutoshader.AUTOSHADER_TEXTURE:
 	set(value):
@@ -130,6 +137,8 @@ extends Node3D
 ## The grass in BiomesServer while the node is in the tree
 var _rid: RID
 var _configure_queued: bool = false
+## The mask areas by the caller's key: {rect: Rect2 (world X/Z), image: Image}
+var _mask_areas: Dictionary[int, Dictionary] = {}
 
 
 ## the terrain's textures by name for terrain_textures
@@ -176,6 +185,8 @@ func _notification(what: int) -> void:
 func get_config() -> Dictionary:
 	return {
 		"terrain_textures": terrain_textures,
+		"mask_values": mask_values,
+		"mask_areas": _mask_areas_list(),
 		"terrain_autoshader": terrain_autoshader,
 		"terrain_overlay": terrain_overlay,
 		"instance_spacing": instance_spacing,
@@ -190,6 +201,29 @@ func get_config() -> Dictionary:
 		"mesh_material_override": mesh_material_override,
 		"min_draw_distance": float(cell_width * grid_width) * 0.5,
 	}
+
+
+## The mask of the area [param area_id] (any key the caller keeps) set, as Biomes.mask_area_set(): the blades grow by it
+## where it is not AUTO. The grass is drawn in the world's frame, so the rect is world X/Z (its node's transform is not
+## used). The image is handed over: the caller does not change it afterwards.
+func mask_area_set(area_id: int, image: Image, origin: Vector2, size: Vector2) -> void:
+	_mask_areas[area_id] = {"rect": Rect2(origin, size), "image": image}
+	if _rid.is_valid():
+		BiomesServer.grass_set_mask_areas(_rid, _mask_areas_list())
+
+
+## The mask of the area [param area_id] removed
+func mask_area_erase(area_id: int) -> void:
+	_mask_areas.erase(area_id)
+	if _rid.is_valid():
+		BiomesServer.grass_set_mask_areas(_rid, _mask_areas_list())
+
+
+## The mask areas as BiomeMask reads them (a copy of the list: the worker threads read it)
+func _mask_areas_list() -> Array[Dictionary]:
+	var areas: Array[Dictionary] = []
+	areas.assign(_mask_areas.values())
+	return areas
 
 
 ## A change of the settings reaches the server once, at the end of the frame

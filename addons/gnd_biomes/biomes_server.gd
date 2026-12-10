@@ -56,6 +56,12 @@ const REGION_MAP_SIZE: int = 32
 const HIGH_QUALITY_PARAMETER: StringName = &"gnd_high_quality_foliage"
 ## The camera's position of none (_camera_position())
 const NO_CAMERA: Vector3 = Vector3(INF, INF, INF)
+## The mask areas the grass's shader reads at most (grass/particles.gdshader's BIOME_MASKS_MAX)
+const BIOME_MASKS_MAX: int = 16
+## The species mix of a point with no mask (_pick_entry()): every entry keeps its probability
+const NO_MIX: float = -1.0
+## The biome values a mask area's bits of Biomes.mask_values reach (an int's bits, the sign's aside)
+const MASK_VALUE_BITS: int = 63
 
 enum MaskChannel { RED, GREEN, BLUE, ALPHA, LUMINANCE }
 ## A model part's shadow: as the biome's shadow_casting says, none (its entry's shadow_scene casts
@@ -86,6 +92,11 @@ class Grass:
     var camera_cell: Vector2i = NO_CELL
     ## Where the camera was when the process material was last told it; INF: not told yet
     var last_position: Vector3 = Vector3.INF
+    ## The mask areas the shader reads (_biome_masks_build()): their images as one texture array, their rects (world
+    ## X/Z corner and size), how many of them
+    var mask_textures: Texture2DArray = null
+    var mask_rects: PackedVector4Array = PackedVector4Array()
+    var mask_count: int = 0
 
 
 ## A biome of scattered models (Biomes)
@@ -267,7 +278,36 @@ func _on_terrain_maps_changed() -> void:
 func grass_configure(rid: RID, config: Dictionary) -> void:
     var grass: Grass = _grasses.get(rid)
     grass.config = config
+    _biome_masks_build(grass)
     _create_grid(grass)
+
+
+## The mask areas of the blades (BiomesGrass.mask_area_set()) told the shader; it reads BIOME_MASKS_MAX of them at most
+func grass_set_mask_areas(rid: RID, areas: Array[Dictionary]) -> void:
+    var grass: Grass = _grasses.get(rid)
+    grass.config["mask_areas"] = areas
+    _biome_masks_build(grass)
+    if not grass.particles.is_empty():
+        _set_process_parameters(grass)
+
+
+## The mask areas of the grass as the shader reads them: their images one texture array (a layer each, in their order),
+## their rects, their count. With none, a one-pixel layer stands in for the array, and no area is read.
+func _biome_masks_build(grass: Grass) -> void:
+    var images: Array[Image] = []
+    grass.mask_rects = PackedVector4Array()
+    for area: Dictionary in grass.config["mask_areas"]:
+        if images.size() == BIOME_MASKS_MAX:
+            break
+        var rect: Rect2 = area["rect"]
+        images.append(area["image"])
+        grass.mask_rects.append(Vector4(rect.position.x, rect.position.y, rect.size.x, rect.size.y))
+    grass.mask_count = images.size()
+    grass.mask_rects.resize(BIOME_MASKS_MAX)
+    if images.is_empty():
+        images.append(Image.create_empty(1, 1, false, Image.FORMAT_RGBA8))
+    grass.mask_textures = Texture2DArray.new()
+    grass.mask_textures.create_from_images(images)
 
 
 func _create_grid(grass: Grass) -> void:
@@ -387,6 +427,10 @@ func _set_process_parameters(grass: Grass) -> void:
     RenderingServer.material_set_param(process, "max_dist", config["min_draw_distance"])
     # the textures grown on, read as a scatter reads them (_terrain_texture_at())
     RenderingServer.material_set_param(process, "allowed_ids", config["terrain_textures"])
+    RenderingServer.material_set_param(process, "biome_masks", grass.mask_textures.get_rid())
+    RenderingServer.material_set_param(process, "biome_mask_rects", grass.mask_rects)
+    RenderingServer.material_set_param(process, "biome_mask_count", grass.mask_count)
+    RenderingServer.material_set_param(process, "biome_values", config["mask_values"])
     RenderingServer.material_set_param(process, "autoshader_mode", config["terrain_autoshader"])
     RenderingServer.material_set_param(process, "use_overlay", config["terrain_overlay"])
     RenderingServer.material_set_param(process, "_auto_shader", terrain.material.get_auto_shader())
@@ -465,6 +509,17 @@ func scatter_configure(rid: RID, config: Dictionary, mask: Image) -> void:
     scatter.config = config
     scatter.mask = mask
     scatter.entries = _resolve_entries(config["entries"])
+
+
+## The mask areas of the biome (Biomes.mask_area_set()): the worker threads are done before they change, and the chunks
+## they were growing are let go (their points are of the areas before); the built chunks stay, the caller grows again those
+## the change reaches (scatter_drop_area())
+func scatter_set_mask_areas(rid: RID, areas: Array[Dictionary]) -> void:
+    var scatter: Scatter = _scatters.get(rid)
+    _wait_for_tasks(scatter)
+    scatter.generation += 1
+    scatter.config["mask_areas"] = areas
+    scatter.next = 0
 
 
 ## The chunks under [param area] (global; the terrain painted there) grow again
@@ -703,21 +758,32 @@ static func _chunk_points(scatter: Scatter, coords: Vector2i) -> Array:
                 continue
             if x < -half_area.x or x > half_area.x or z < -half_area.y or z > half_area.y:
                 continue
-            var density: float = _mask_density(scatter, x, z)
+            # a pixel of a mask area (BiomeMask, world X/Z) decides - its biome, density, mix and height; the ground's where none
+            var global: Vector3 = scatter.transform * Vector3(x, 0.0, z)
+            var pixel: Color = BiomeMask.sample(config["mask_areas"], Vector2(global.x, global.z))
+            var biome: int = BiomeMask.biome_of(pixel)
+            var masked: bool = biome > BiomeMask.AUTO
+            var grows_here: bool = ((config["mask_values"] >> mini(biome, MASK_VALUE_BITS)) & 1) == 1
+            if masked and not grows_here:
+                continue
+            var density: float = pixel.g if masked else _mask_density(scatter, x, z)
             if density <= 0.0 or _hash01(seed_value, cell_x, cell_z, 7) > density:
                 continue
-            var entry: Dictionary = _pick_entry(scatter.entries, seed_value, cell_x, cell_z)
+            var entry: Dictionary = _pick_entry(scatter.entries, seed_value, cell_x, cell_z, pixel.b if masked else NO_MIX)
             if entry.is_empty():
                 continue
             var scale_min: Vector3 = entry["scale_min"]
             var scale_max: Vector3 = entry["scale_max"]
+            var ratios: Vector3 = Vector3(pixel.a, pixel.a, pixel.a) if masked else Vector3(
+                    _hash01(seed_value, cell_x, cell_z, 23), _hash01(seed_value, cell_x, cell_z, 29),
+                    _hash01(seed_value, cell_x, cell_z, 31))
             var scale: Vector3 = Vector3(
-                lerpf(minf(scale_min.x, scale_max.x), maxf(scale_min.x, scale_max.x), _hash01(seed_value, cell_x, cell_z, 23)),
-                lerpf(minf(scale_min.y, scale_max.y), maxf(scale_min.y, scale_max.y), _hash01(seed_value, cell_x, cell_z, 29)),
-                lerpf(minf(scale_min.z, scale_max.z), maxf(scale_min.z, scale_max.z), _hash01(seed_value, cell_x, cell_z, 31)))
+                lerpf(minf(scale_min.x, scale_max.x), maxf(scale_min.x, scale_max.x), ratios.x),
+                lerpf(minf(scale_min.y, scale_max.y), maxf(scale_min.y, scale_max.y), ratios.y),
+                lerpf(minf(scale_min.z, scale_max.z), maxf(scale_min.z, scale_max.z), ratios.z))
             points.append({"position": Vector3(x, 0.0, z), "scale": scale,
                     "yaw": TAU * _hash01(seed_value, cell_x, cell_z, 37), "entry": entry,
-                    "priority": _hash01(seed_value, cell_x, cell_z, 53)})
+                    "priority": _hash01(seed_value, cell_x, cell_z, 53), "masked": masked})
     return points
 
 
@@ -770,7 +836,7 @@ func _grow_chunk(scatter: Scatter, coords: Vector2i, generation: int, job: Dicti
         if is_nan(height):
             missing = true
             continue
-        if texture_needed and not _map_texture(job, maps, config, global.x, global.z) == config["terrain_texture"]:
+        if texture_needed and not point["masked"] and not _map_texture(job, maps, config, global.x, global.z) == config["terrain_texture"]:
             continue
         var entry: Dictionary = point["entry"]
         if not buckets.has(entry["index"]):
@@ -1165,19 +1231,34 @@ static func mask_channel_value(color: Color, channel: int) -> float:
     return color.r
 
 
-static func _pick_entry(entries: Array[Dictionary], seed_value: int, cell_x: int, cell_z: int) -> Dictionary:
+static func _pick_entry(entries: Array[Dictionary], seed_value: int, cell_x: int, cell_z: int, mix: float) -> Dictionary:
     var total: float = 0.0
     for entry: Dictionary in entries:
-        total += float(entry["probability"])
+        total += _entry_weight(entry, mix)
     if total <= 0.0:
         return {}
     var pick: float = _hash01(seed_value, cell_x, cell_z, 41) * total
     var cumulative: float = 0.0
+    var picked: Dictionary = {}
     for entry: Dictionary in entries:
-        cumulative += float(entry["probability"])
+        var weight: float = _entry_weight(entry, mix)
+        if weight <= 0.0:
+            continue
+        cumulative += weight
+        picked = entry
         if pick <= cumulative:
-            return entry
-    return entries.back()
+            break
+    return picked
+
+
+## The weight of [param entry] in the pick at the species mix [param mix] (NO_MIX: none): its probability, or at a mix
+## its place's share of it - the full probability at the place, none a unit away (mix_place)
+static func _entry_weight(entry: Dictionary, mix: float) -> float:
+    var probability: float = entry["probability"]
+    var place: float = entry["mix_place"]
+    if mix < 0.0 or place < 0.0:
+        return probability
+    return probability * maxf(0.0, 1.0 - absf(mix - place))
 
 
 static func _chunk_center(coords: Vector2i, size: float) -> Vector3:
@@ -1219,7 +1300,7 @@ func _resolve_entries(entries: Array) -> Array[Dictionary]:
         resolved.append({"index": index, "main_parts": main_parts, "billboard_parts": billboard_parts, "shadow_parts": shadow_parts,
                 "mid_parts": mid_parts, "mid_lod_distance": maxf(entry.mid_lod_distance, 0.0),
                 "probability": entry.probability, "billboard_lod_distance": maxf(entry.billboard_lod_distance, 0.0),
-                "scale_min": entry.scale_min, "scale_max": entry.scale_max})
+                "scale_min": entry.scale_min, "scale_max": entry.scale_max, "mix_place": entry.mix_place})
     return resolved
 
 

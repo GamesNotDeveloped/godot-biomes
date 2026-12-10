@@ -49,6 +49,14 @@ uniform float condition_dither_range : hint_range(0.0, 1.0, 0.01) = 0.15;
 uniform float surface_slope_min : hint_range(0.0, 1.0, 0.01) = 0.87;
 uniform float distance_fade_ammount : hint_range(0.0, 1.0, 0.01) = 0.5;
 
+// The biome masks of the areas about the camera (BiomeMask): biome_masks holds one layer an area, biome_mask_rects
+// its world X/Z corner and size; biome_values is the bits of the biome values the grass grows on (Biomes.mask_values)
+const int BIOME_MASKS_MAX = 16;
+uniform int biome_mask_count = 0;
+uniform vec4 biome_mask_rects[BIOME_MASKS_MAX];
+uniform highp sampler2DArray biome_masks : repeat_disable;
+uniform int biome_values = 0;
+
 group_uniforms private;
 uniform float max_dist = 1.;
 uniform vec3 camera_position = vec3(0.);
@@ -78,6 +86,19 @@ uniform highp sampler2DArray _color_maps : repeat_disable;
 #define SKIP_PASS 0
 #define VERTEX_PASS 1
 #define FRAGMENT_PASS 2
+
+// The pixel of the biome mask holding the world X/Z [param world] (BiomeMask.sample()): R the biome, G the density,
+// B the species mix, A the height; zero where no area holds it, which is AUTO
+vec4 biome_mask_at(vec2 world) {
+	for (int i = 0; i < biome_mask_count; i++) {
+		vec2 uv = (world - biome_mask_rects[i].xy) / biome_mask_rects[i].zw;
+		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+			ivec2 size = textureSize(biome_masks, 0).xy;
+			return texelFetch(biome_masks, ivec3(clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), i), 0);
+		}
+	}
+	return vec4(0.0);
+}
 
 // Takes in world space XZ (UV) coordinates & search depth (only applicable for background mode none)
 // Returns ivec3 with:
@@ -178,6 +199,12 @@ void start() {
 	pos.x += ((r.x * 2.0) - 1.0) * random_spacing * instance_spacing;
 	pos.z += ((r.z * 2.0) - 1.0) * random_spacing * instance_spacing;
 
+	// A biome mask's pixel decides where it is not AUTO (R): the biome grows there with the density G, at the height A
+	vec4 biome = biome_mask_at(pos.xz);
+	int biome_value = int(biome.r * 255.0 + 0.5);
+	bool masked = biome_value > 0;
+	bool grows = ((biome_values >> min(biome_value, 31)) & 1) == 1;
+
 	// Lookup offsets, ID and blend weight
 	const vec3 offsets = vec3(0, 1, 2);
 	vec2 index_id = floor(pos.xz * _vertex_density);
@@ -234,10 +261,11 @@ void start() {
 	float patch = smoothstep(patch_min_threshold, patch_max_threshold, noise);
 
 	// Calculate scale - widened and faded by the distance in shape_by_distance()
+	vec3 ratio = masked ? vec3(biome.a) : r;
 	vec3 scale = vec3(
-		mix(min_scale.x, max_scale.x, r.x),
-		mix(min_scale.y, max_scale.y, r.y) + clods,
-		mix(min_scale.z, max_scale.z, r.z)) * patch;
+		mix(min_scale.x, max_scale.x, ratio.x),
+		mix(min_scale.y, max_scale.y, ratio.y) + clods,
+		mix(min_scale.z, max_scale.z, ratio.z)) * patch;
 
 	// Apply normal orientation
 	if (align_to_normal) {
@@ -289,9 +317,11 @@ void start() {
 		blend = clamp(fma(_auto_slope * 2.0, (w_normal.y - 1.0), 1.0)
 			- _auto_height_reduction * 0.01 * pos.y, 0.0, 1.0);
 	}
-	// Only on the allowed textures: the base one, or the overlay where it is blended over the base
+	// Only on the allowed textures: the base one, or the overlay where it is blended over the base - a masked blade
+	// grows where its biome grows, kept by its density, the textures not asked
 	int id = use_overlay && blend + (r.y - 0.5) * condition_dither_range >= 0.5 ? over : base;
-	if ((auto && autoshader_mode == 0u) || (allowed_ids & (1u << uint(id))) == 0u) {
+	bool filtered = masked ? !grows || biome.g < r.z : (auto && autoshader_mode == 0u) || (allowed_ids & (1u << uint(id))) == 0u;
+	if (filtered) {
 		pos.y = 0. / 0.;
 		pos.xz = vec2(100000.0);
 	}

@@ -41,6 +41,8 @@ var _configure_queued := false
 var _connected_entries: Array[BiomeScatterEntry] = []
 var _mask_image_cache: Image
 var _mask_cache_key := ""
+## The mask areas by the caller's key: {rect: Rect2 (world X/Z), image: Image}
+var _mask_areas: Dictionary[int, Dictionary] = {}
 ## the area painted on the terrain since its chunks were made again
 var _terrain_edited_area := AABB()
 var _terrain_edited := false
@@ -212,6 +214,13 @@ var _terrain_edit_timer: Timer
         mask_affects_density = value
         _queue_configure()
 
+## The biome values of the mask areas this node grows on (mask_area_set()): bit v set for the R value v of a pixel.
+## A pixel of value AUTO (0) is the ground's to decide, as with no mask area.
+@export var mask_values: int = 0:
+    set(value):
+        mask_values = value
+        _queue_configure()
+
 @export_group("Editor")
 @export_dir var billboard_output_dir: String = "res://generated/biomes_billboards"
 
@@ -282,7 +291,32 @@ func get_config() -> Dictionary:
         "mask_threshold": mask_threshold,
         "mask_inverse": mask_inverse,
         "mask_affects_density": mask_affects_density,
+        "mask_values": mask_values,
+        "mask_areas": _mask_areas_list(),
     }
+
+
+## The mask of the area [param area_id] (any key the caller keeps) set: [param image] (RGBA8, see BiomeMask) over the square
+## of [param size] metres whose corner is [param origin] (world X/Z). The chunks grown on it do not change by themselves:
+## the caller tells the area they changed (regrow_area()). The image is handed over: the caller does not change it afterwards.
+func mask_area_set(area_id: int, image: Image, origin: Vector2, size: Vector2) -> void:
+    _mask_areas[area_id] = {"rect": Rect2(origin, size), "image": image}
+    if _rid.is_valid():
+        BiomesServer.scatter_set_mask_areas(_rid, _mask_areas_list())
+
+
+## The mask of the area [param area_id] removed (its chunks grow again where regrow_area() says)
+func mask_area_erase(area_id: int) -> void:
+    _mask_areas.erase(area_id)
+    if _rid.is_valid():
+        BiomesServer.scatter_set_mask_areas(_rid, _mask_areas_list())
+
+
+## The mask areas as BiomeMask reads them (a copy of the list: the worker threads read it)
+func _mask_areas_list() -> Array[Dictionary]:
+    var areas: Array[Dictionary] = []
+    areas.assign(_mask_areas.values())
+    return areas
 
 
 ## The biome grown again from the node's settings
@@ -357,6 +391,11 @@ func _on_terrain_edited(area: AABB) -> void:
 func _on_terrain_edit_settled() -> void:
     _terrain_edited = false
     regrow_area(_terrain_edited_area)
+
+
+## How many instances the biome draws now, and its chunks (BiomesServer.scatter_get_statistics()); {} while it is not in the tree
+func get_statistics() -> Dictionary:
+    return BiomesServer.scatter_get_statistics(_rid) if _rid.is_valid() else {}
 
 
 ## The trees and flowers under [param area] (global) grow again: the terrain changed there - its heights or
