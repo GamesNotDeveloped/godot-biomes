@@ -356,8 +356,16 @@ func _on_terrain_edited(area: AABB) -> void:
 
 func _on_terrain_edit_settled() -> void:
     _terrain_edited = false
+    regrow_area(_terrain_edited_area)
+
+
+## The trees and flowers under [param area] (global) grow again: the terrain changed there - its heights or
+## its painting. Terrain3D's data emits no edit signal for a script's changes (maps_changed comes with every
+## update_maps() and with a new region), so whoever changes the terrain the biomes grow on calls this. The
+## chunks wait for their workers (BiomesServer.scatter_drop_area()): call it once a stroke, not per step
+func regrow_area(area: AABB) -> void:
     if _rid.is_valid():
-        BiomesServer.scatter_drop_area(_rid, _terrain_edited_area)
+        BiomesServer.scatter_drop_area(_rid, area)
 
 
 func get_mask_texture_path() -> String:
