@@ -2,8 +2,9 @@
 extends RefCounted
 class_name BiomesBaker
 ## The assets of a biome's entries baked in RAM from their source meshes, with no file and no editor: a billboard (the far
-## LOD of a model, a quad of its render), the simplified models of a shadow and of a mid model (simplified(), static, any
-## thread) and the far canopy's textures of a forest (canopy_tiles()). The editor's Generate buttons (plugin.gd) save what
+## LOD of a model, a quad of its render), the simplified models of a shadow and of a mid model (simplified(); its surfaces
+## simplified_surfaces() may run on a worker thread, the nodes and resources of simplified_source() and simplified_scene() do
+## not) and the far canopy's textures of a forest (canopy_tiles()). The editor's Generate buttons (plugin.gd) save what
 ## these make as files; a caller with no editor keeps them in memory. Renders need a rendering server: a headless run draws
 ## nothing.
 
@@ -99,13 +100,13 @@ static func source_of(entry: BiomeScatterEntry, index: int) -> Dictionary:
     return {}
 
 
-## The simplified model of [param kind] of the entry at [param index]: the model's parts with their meshes simplified
-## (_simplify_surface()), a shadow's material casting the shadow alone (_shadow_material()); null for a model of fewer than
-## SIMPLIFIED_MIN_TRIANGLES triangles, or no mesh. Touches no tree: a worker thread may make it.
-static func simplified(entry: BiomeScatterEntry, index: int, kind: Simplified) -> PackedScene:
+## The source of the simplified models of the entry at [param index]: {name, parts} - the model's MeshInstance3Ds
+## (parts: {name, transform, surfaces: [{arrays, material}]}), their meshes' arrays copied - taken on the calling thread
+## (it instantiates the entry's scene); {} for a model of fewer than SIMPLIFIED_MIN_TRIANGLES triangles, or no mesh
+static func simplified_source(entry: BiomeScatterEntry, index: int) -> Dictionary:
     var source: Dictionary = source_of(entry, index)
     if source.is_empty():
-        return null
+        return {}
     var found: Array = []
     _collect_mesh_instances(source["root"], Transform3D.IDENTITY, found)
     var before := 0
@@ -115,31 +116,71 @@ static func simplified(entry: BiomeScatterEntry, index: int, kind: Simplified) -
             before += (counted.surface_get_arrays(surface)[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
     if before < SIMPLIFIED_MIN_TRIANGLES:
         source["root"].free()
+        return {}
+    var parts: Array = []
+    for item: Array in found:
+        var source_instance: MeshInstance3D = item[0]
+        var surfaces: Array = []
+        for surface in source_instance.mesh.get_surface_count():
+            surfaces.append({
+                "arrays": source_instance.mesh.surface_get_arrays(surface),
+                "material": source_instance.get_active_material(surface)
+            })
+        parts.append({"name": source_instance.name, "transform": item[1], "surfaces": surfaces})
+    source["root"].free()
+    return {"name": source["name"], "parts": parts}
+
+
+## The surfaces of the simplified models of [param source] (simplified_source()) for [param kind]: per part, per surface,
+## {arrays, cards} (_simplify_surface()). Pure data: any thread may make it
+static func simplified_surfaces(source: Dictionary, kind: Simplified) -> Array:
+    var surfaces: Array = []
+    if source.is_empty():
+        return surfaces
+    for part: Dictionary in source["parts"]:
+        var reduced_part: Array = []
+        for surface: Dictionary in part["surfaces"]:
+            reduced_part.append(_simplify_surface(surface["arrays"],
+                    SHADOW_SOLID_SHARE if kind == Simplified.SHADOW else MID_SOLID_SHARE,
+                    SHADOW_CARD_SHARE if kind == Simplified.SHADOW else MID_CARD_SHARE))
+        surfaces.append(reduced_part)
+    return surfaces
+
+
+## The simplified model of [param kind] made of [param source] and its [param surfaces] (simplified_surfaces()): the parts'
+## meshes, a shadow's material casting the shadow alone (_shadow_material()); null for an empty source. Creates nodes and
+## resources: on the calling thread
+static func simplified_scene(source: Dictionary, surfaces: Array, kind: Simplified) -> PackedScene:
+    if source.is_empty():
         return null
     var model := Node3D.new()
     model.name = "%s%s" % [String(source["name"]).capitalize().replace(" ", ""), "Shadow" if kind == Simplified.SHADOW else "Mid"]
-    for item: Array in found:
-        var source_instance: MeshInstance3D = item[0]
+    for index: int in source["parts"].size():
+        var part: Dictionary = source["parts"][index]
         var mesh := ArrayMesh.new()
-        for surface in source_instance.mesh.get_surface_count():
-            var reduced: Dictionary = _simplify_surface(source_instance.mesh.surface_get_arrays(surface),
-                    SHADOW_SOLID_SHARE if kind == Simplified.SHADOW else MID_SOLID_SHARE,
-                    SHADOW_CARD_SHARE if kind == Simplified.SHADOW else MID_CARD_SHARE)
+        for surface: int in part["surfaces"].size():
+            var reduced: Dictionary = surfaces[index][surface]
             mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, reduced["arrays"])
-            var material: Material = source_instance.get_active_material(surface)
+            var material: Material = part["surfaces"][surface]["material"]
             mesh.surface_set_material(mesh.get_surface_count() - 1,
                     _shadow_material(material, reduced["cards"]) if kind == Simplified.SHADOW else material)
-        var part := MeshInstance3D.new()
-        part.name = source_instance.name
-        part.transform = item[1]
-        part.mesh = mesh
-        model.add_child(part)
-        part.owner = model
-    source["root"].free()
+        var mesh_instance := MeshInstance3D.new()
+        mesh_instance.name = part["name"]
+        mesh_instance.transform = part["transform"]
+        mesh_instance.mesh = mesh
+        model.add_child(mesh_instance)
+        mesh_instance.owner = model
     var packed := PackedScene.new()
     var packed_ok: bool = packed.pack(model) == OK
     model.free()
     return packed if packed_ok else null
+
+
+## The simplified model of [param kind] of the entry at [param index] (simplified_source(), simplified_surfaces(),
+## simplified_scene()), on the calling thread; null for a model of fewer than SIMPLIFIED_MIN_TRIANGLES triangles, or no mesh
+static func simplified(entry: BiomeScatterEntry, index: int, kind: Simplified) -> PackedScene:
+    var source: Dictionary = simplified_source(entry, index)
+    return simplified_scene(source, simplified_surfaces(source, kind), kind)
 
 
 ## The billboard of the entry at [param index]: its model rendered (billboard_image()) and set as a quad (billboard_scene())
