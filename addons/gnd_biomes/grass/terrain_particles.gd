@@ -85,6 +85,15 @@ extends Node3D
 		_queue_configure()
 
 
+## How far from the camera the blades thin out, in cells: they end one by one with the distance, a quarter of them left
+## at each ring's and as many on to the grid's edge (BiomesServer's levels of the density, each a window of its ring).
+## Empty: the full grid everywhere.
+@export var thinning_rings: PackedInt32Array = PackedInt32Array([2, 4]):
+	set(value):
+		thinning_rings = value
+		_queue_configure()
+
+
 @export_range(1, 256, 1) var process_fixed_fps: int = 30:
 	set(value):
 		process_fixed_fps = maxi(value, 1)
@@ -202,6 +211,7 @@ func get_config() -> Dictionary:
 		"grid_width": grid_width,
 		"rows": rows,
 		"amount": amount,
+		"thinning_rings": thinning_rings,
 		"process_fixed_fps": process_fixed_fps,
 		"process_material": process_material,
 		"mesh": mesh,

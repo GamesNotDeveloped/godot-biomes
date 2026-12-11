@@ -59,6 +59,13 @@ group_uniforms private;
 uniform float max_dist = 1.;
 uniform vec3 camera_position = vec3(0.);
 uniform uint instance_rows = 1;
+// The level of the grass's density this grid grows (BiomesServer.GrassLevel): the first of the cell's blades it grows
+// and how many, and how far from the camera its first blade reaches and its last - each blade between, the more blades
+// before it the nearer (blade_reach())
+uniform uint first_blade = 0u;
+uniform uint level_blades = 1u;
+uniform float level_reach = 1.0;
+uniform float level_inner = 1.0;
 uniform float instance_spacing = 0.5;
 uniform uint _background_mode = 0u;
 // the terrain material's autoshader (terrain_particles.gd)
@@ -141,16 +148,38 @@ mat3 align_to_vector(vec3 normal) {
 // every process step, not at start(): a cell of the grid is restarted only as it moves to another place
 // of the window about the camera, not as the camera moves. placed: the blade's place and its height
 // scale, shaped: its orientation's x and z (a unit vector) and its width and depth scales - start()'s.
-void shape_by_distance(inout mat4 transform, inout vec4 custom, vec4 placed, vec4 shaped) {
+// The share of a blade's reach over whose end it shrinks to none, and the least share of its size it is drawn with
+// (shape_by_distance())
+const float BLADE_FADE = 0.25;
+const float BLADE_LEAST = 0.001;
+
+// How far from the camera, along the ground, the blade [param index] of the level grows: level_reach for its first,
+// level_inner for its last, between them as the count of the blades before it grows - the density falls off with the
+// distance as the blades end one by one, the next level's going on where this one's last ends: no ring is seen
+float blade_reach(uint index) {
+	float blade = float(index + first_blade + 1u);
+	float first = float(first_blade + 1u);
+	float last = float(first_blade + level_blades);
+	return level_reach * pow(level_inner / level_reach, log(blade / first) / log(max(last / first, 1.0001)));
+}
+
+void shape_by_distance(inout mat4 transform, inout vec4 custom, vec4 placed, vec4 shaped, uint index) {
 	float dist = length(camera_position - placed.xyz);
-	// a blade of no size (a patch's gap), filtered out by start() (its place not a number) or beyond the
-	// distance: drawn as a degenerate triangle
-	if (placed.w <= 0.0 || !(dist <= max_dist)) {
+	// the blade ends at its reach - along the ground, as its level's window of cells reaches: a camera high over the
+	// blades does not thin the ones under it
+	float reach = blade_reach(index);
+	float along = length(camera_position.xz - placed.xz);
+	// a blade of no size (a patch's gap), filtered out by start() (its place not a number), beyond the distance or
+	// its reach: drawn as a degenerate triangle, its columns kept - a column scaled to nothing has no direction to
+	// keep, and the blade would never come back
+	if (placed.w <= 0.0 || !(dist <= max_dist) || !(along < reach)) {
 		transform[3].xyz = vec3(100000.0, 0. / 0., 100000.0);
 		return;
 	}
 	float width = 1.0 + 3.0 * smoothstep(0., max_dist, dist);
-	float fade = 1.0 - smoothstep(max_dist * distance_fade_ammount, max_dist + 0.0001, dist) + 0.001;
+	// never quite none (+ BLADE_LEAST), for the same reason
+	float fade = 1.0 - smoothstep(max_dist * distance_fade_ammount, max_dist + 0.0001, dist) + BLADE_LEAST;
+	fade *= 1.0 - smoothstep(reach * (1.0 - BLADE_FADE), reach, along) + BLADE_LEAST;
 	vec3 scale = vec3(shaped.z * width, placed.w, shaped.w * width);
 	vec3 offset = position_offset * scale * fade;
 	if (align_to_normal) {
@@ -166,9 +195,28 @@ void shape_by_distance(inout mat4 transform, inout vec4 custom, vec4 placed, vec
 	custom.a = scale.y * fade;
 }
 
+// The cell of the grid a blade stands on: instance_rows x instance_rows (a power of two). The cells are taken in a
+// bit-reversed Morton order, so the first 4^n blades are an even lattice over the whole cell - a level of the density
+// (BiomesServer.GrassLevel, its blades from first_blade on) keeps its spread, and all the levels together are the
+// same set of places as the full grid.
+vec3 blade_cell(uint index) {
+	uint bits = uint(findMSB(instance_rows));
+	uint reversed = 0u;
+	for (uint i = 0u; i < 2u * bits; i++) {
+		reversed |= ((index >> i) & 1u) << (2u * bits - 1u - i);
+	}
+	uint x = 0u;
+	uint z = 0u;
+	for (uint i = 0u; i < bits; i++) {
+		x |= ((reversed >> (2u * i)) & 1u) << i;
+		z |= ((reversed >> (2u * i + 1u)) & 1u) << i;
+	}
+	return vec3(float(x), 0.0, float(z));
+}
+
 void start() {
 	// Create centered a grid
-	vec3 pos = vec3(float(INDEX % instance_rows), 0.0, float(INDEX / instance_rows)) - float(instance_rows >> 1u);
+	vec3 pos = blade_cell(INDEX + first_blade) - float(instance_rows >> 1u);
 
 	// Apply spcaing
 	pos *= instance_spacing;
@@ -317,11 +365,11 @@ void start() {
 
 	// Save Fixed 2 Random values for Reg/Green color randomness
 	CUSTOM.rg = r.rg;
-	shape_by_distance(TRANSFORM, CUSTOM, USERDATA1, USERDATA2);
+	shape_by_distance(TRANSFORM, CUSTOM, USERDATA1, USERDATA2, INDEX);
 }
 
 void process() {
-	shape_by_distance(TRANSFORM, CUSTOM, USERDATA1, USERDATA2);
+	shape_by_distance(TRANSFORM, CUSTOM, USERDATA1, USERDATA2, INDEX);
 	// Extract world space UV from Transform Matrix
 	vec2 uv = (TRANSFORM[3].xz + CUSTOM.rg * wind_dithering) * noise_scale;
 	// Scaled wind noise, updated per instance, at process FPS. Passed to Vertex()
