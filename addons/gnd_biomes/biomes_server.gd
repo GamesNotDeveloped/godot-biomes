@@ -388,6 +388,23 @@ func grass_set_mask_areas(rid: RID, areas: Array[Dictionary]) -> void:
         _set_process_parameters(grass)
 
 
+## The blades under [param area] (global, X/Z) grow again (BiomesGrass.regrow_area()): the cells of the grid whose square
+## the area meets restart - the process shader places a cell's blades at its restart only
+func grass_regrow_area(rid: RID, area: AABB) -> void:
+    var grass: Grass = _grasses.get(rid)
+    var cell_step: float = float(grass.config["rows"]) * float(grass.config["instance_spacing"])
+    var half: float = cell_step * 0.5
+    var area_rect: Rect2 = Rect2(area.position.x, area.position.z, area.size.x, area.size.z)
+    for index: int in grass.particles.size():
+        var cell: Vector2i = grass.cells[index]
+        if cell == NO_CELL:
+            continue
+        # a cell's blades stand about its transform, half a cell_step each way (_place_grass())
+        var cell_rect: Rect2 = Rect2(float(cell.x) * cell_step - half, float(cell.y) * cell_step - half, cell_step, cell_step)
+        if cell_rect.intersects(area_rect, true):
+            RenderingServer.particles_restart(grass.particles[index])
+
+
 ## The mask areas the blades' shader reads: the nearest to the camera, within the grid's reach
 func _grass_masks(grass: Grass, camera: Vector3) -> void:
     var config: Dictionary = grass.config

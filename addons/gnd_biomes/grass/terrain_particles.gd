@@ -219,6 +219,14 @@ func mask_area_erase(area_id: int) -> void:
 		BiomesServer.grass_set_mask_areas(_rid, _mask_areas_list())
 
 
+## The blades under [param area] (global) grow again: the terrain changed there - its heights or its painting - or
+## a mask area of it did. The blades are placed once when their cell is restarted, so the cells the area meets
+## grow again and the others keep their blades. The caller tells it once a stroke, as Biomes.regrow_area()
+func regrow_area(area: AABB) -> void:
+	if _rid.is_valid():
+		BiomesServer.grass_regrow_area(_rid, area)
+
+
 ## The mask areas as BiomeMask reads them (a copy of the list: the worker threads read it)
 func _mask_areas_list() -> Array[Dictionary]:
 	var areas: Array[Dictionary] = []
