@@ -156,6 +156,21 @@ var _terrain_edit_timer: Timer
 
 @export_subgroup("")
 
+@export_group("Billboards")
+## the shader the entries' billboards are drawn with by the CPU - billboard.gdshader without one; a
+## game's own includes billboard.gdshaderinc (its weather on them, BILLBOARD_WEATHER)
+@export var billboard_shader: Shader:
+    set(value):
+        billboard_shader = value
+        _queue_configure()
+
+## the shader the far trees' billboards are drawn with by the GPU - billboard_particles.gdshader
+## without one; a game's own includes billboard_particles.gdshaderinc
+@export var far_billboard_shader: Shader:
+    set(value):
+        far_billboard_shader = value
+        _queue_configure()
+
 @export_group("Collision")
 @export_range(0.1, 1024.0, 0.1, "or_greater") var chunk_size: float = 16.0:
     set(value):
@@ -277,6 +292,8 @@ func get_config() -> Dictionary:
         "average_spacing": average_spacing,
         "max_instances": max_instances,
         "shadow_casting": shadow_casting,
+        "billboard_shader": billboard_shader,
+        "far_billboard_shader": far_billboard_shader,
         "density_lod_enabled": density_lod_enabled,
         "density_lod_start_distance": density_lod_start_distance,
         "density_lod_end_distance": density_lod_end_distance,
