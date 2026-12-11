@@ -70,11 +70,3 @@ var billboard_materials: Array[ShaderMaterial] = []
 	set(value):
 		scale_max = _emit_if_changed(scale_max, value)
 
-## The entry's place on a mask's species mix (its B channel, 0 to 1): at this place the entry's weight is its
-## probability, a unit away from it none. NOT_ON_MIX: no place - the entry keeps its probability at any mix, as it
-## does with no mask.
-const NOT_ON_MIX: float = -1.0
-
-@export_range(-1.0, 1.0, 0.01) var mix_place: float = NOT_ON_MIX:
-	set(value):
-		mix_place = _emit_if_changed(mix_place, clampf(value, NOT_ON_MIX, 1.0))

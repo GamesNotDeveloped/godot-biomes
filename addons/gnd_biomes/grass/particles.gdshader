@@ -45,6 +45,8 @@ uniform uint allowed_ids = 1u;
 uniform uint autoshader_mode = 2u;
 // where a second texture is blended over the base one over half, that one counts
 uniform bool use_overlay = true;
+// where the mask areas alone grow the blades: a blade with no area grows nothing (Biomes.mask_areas_only)
+uniform bool mask_areas_only = false;
 uniform float condition_dither_range : hint_range(0.0, 1.0, 0.01) = 0.15;
 uniform float surface_slope_min : hint_range(0.0, 1.0, 0.01) = 0.87;
 uniform float distance_fade_ammount : hint_range(0.0, 1.0, 0.01) = 0.5;
@@ -182,11 +184,9 @@ void start() {
 	pos.x += ((r.x * 2.0) - 1.0) * random_spacing * instance_spacing;
 	pos.z += ((r.z * 2.0) - 1.0) * random_spacing * instance_spacing;
 
-	// A biome mask's pixel decides where it is not AUTO (R): the biome grows there with the density G, at the height A
-	vec4 biome = biome_mask_at(pos.xz);
-	int biome_value = int(biome.r * 255.0 + 0.5);
-	bool masked = biome_value > 0;
-	bool grows = ((biome_values >> min(biome_value, 31)) & 1) == 1;
+	// a mask area decides where it holds the blade: its density, 0 growing nothing
+	float area_density = biome_mask_density(pos.xz);
+	bool masked = area_density >= 0.0;
 
 	// Lookup offsets, ID and blend weight
 	const vec3 offsets = vec3(0, 1, 2);
@@ -244,7 +244,7 @@ void start() {
 	float patch = smoothstep(patch_min_threshold, patch_max_threshold, noise);
 
 	// Calculate scale - widened and faded by the distance in shape_by_distance()
-	vec3 ratio = masked ? vec3(biome.a) : r;
+	vec3 ratio = r;
 	vec3 scale = vec3(
 		mix(min_scale.x, max_scale.x, ratio.x),
 		mix(min_scale.y, max_scale.y, ratio.y) + clods,
@@ -301,9 +301,9 @@ void start() {
 			- _auto_height_reduction * 0.01 * pos.y, 0.0, 1.0);
 	}
 	// Only on the allowed textures: the base one, or the overlay where it is blended over the base - a masked blade
-	// grows where its biome grows, kept by its density, the textures not asked
+	// grows where its density keeps it, the textures not asked; an unmasked one only where mask_areas_only is off
 	int id = use_overlay && blend + (r.y - 0.5) * condition_dither_range >= 0.5 ? over : base;
-	bool filtered = masked ? !grows || biome.g < r.z : (auto && autoshader_mode == 0u) || (allowed_ids & (1u << uint(id))) == 0u;
+	bool filtered = masked ? area_density < r.z : mask_areas_only || (auto && autoshader_mode == 0u) || (allowed_ids & (1u << uint(id))) == 0u;
 	if (filtered) {
 		pos.y = 0. / 0.;
 		pos.xz = vec2(100000.0);

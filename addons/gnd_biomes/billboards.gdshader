@@ -1,8 +1,8 @@
 // The billboards of a Biomes layer (BiomesServer's far trees): a particle a cell of the layer's spacing around the
 // anchor cell (rows x rows), placed as BiomesServer places a tree on the CPU (_chunk_points(), _grow_chunk()) - the
 // same hash of the cell (uint arithmetic: the CPU's 64-bit ints masked to 32 bits), the area, the mask areas about
-// the camera (biome_mask.gdshaderinc: a pixel's biome, density, species mix and height), the layer's own mask, the
-// entry by its probability and the species mix, the scale - stood on the Terrain3D's height maps (as
+// the camera (biome_mask.gdshaderinc: a mask area's density), the layer's own mask, the
+// entry by its probability, the scale - stood on the Terrain3D's height maps (as
 // Terrain3DData.get_height()) where the control map has the layer's texture (as BiomesServer._map_texture()). A
 // particle carries its entry in CUSTOM.x; the draw pass (billboard_particles.gdshader) draws the entry's billboard
 // and hides it within its billboard_lod_distance, where the CPU draws the models. Restarted as the anchor moves.
@@ -12,10 +12,6 @@ render_mode disable_velocity, disable_force;
 // the layer's entries, at most ENTRIES_MAX (BiomesServer.FAR_ENTRIES_MAX)
 #define ENTRIES_MAX 8
 #define TERRAIN_TEXTURE_ANYWHERE -1
-// the bits of the biome values a shift can take in an int (BiomesServer.MASK_VALUE_BITS)
-#define MASK_VALUE_BITS 31
-// the species mix of no pixel (BiomesServer.NO_MIX): the entries keep their probabilities
-#define NO_MIX -1.0
 // the biome masks about the camera (BiomesServer.BIOME_MASKS_MAX)
 const int BIOME_MASKS_MAX = 16;
 
@@ -26,9 +22,8 @@ uniform vec2 half_area = vec2(20.0);
 // the layer's origin in the world (its node's position; the layer is not turned)
 uniform vec2 origin = vec2(0.0);
 uniform int entry_count = 1;
-// the entries' probabilities, and their species mix places (BiomeScatterEntry.mix_place, -1: none)
+// the entries' probabilities
 uniform float probability[ENTRIES_MAX];
-uniform float mix_place[ENTRIES_MAX];
 uniform vec3 scale_low[ENTRIES_MAX];
 uniform vec3 scale_high[ENTRIES_MAX];
 // an entry's billboard: the quad's size, and its middle's height over the ground
@@ -40,7 +35,7 @@ uniform ivec2 anchor = ivec2(0);
 uniform float reach = 1000.0;
 
 group_uniforms mask;
-// the layer's own mask over its area, as Biomes.mask_texture: where a pixel of the mask areas does not decide
+// the layer's own mask over its area, as Biomes.mask_texture: where no mask area decides
 uniform bool mask_enabled = false;
 uniform sampler2D mask_texture : filter_nearest, repeat_disable;
 // 0 red, 1 green, 2 blue, 3 alpha, 4 luminance (Biomes.MaskChannel)
@@ -48,6 +43,8 @@ uniform int mask_channel = 0;
 uniform float mask_threshold = 0.5;
 uniform bool mask_inverse = false;
 uniform bool mask_affects_density = true;
+// where the mask areas alone grow biomes: a point with no area grows nothing (Biomes.mask_areas_only)
+uniform bool mask_areas_only = false;
 
 group_uniforms areas;
 #include "biome_mask.gdshaderinc"
@@ -148,14 +145,6 @@ float mask_density(const vec2 local) {
 	return adjusted <= mask_threshold ? 0.0 : (adjusted - mask_threshold) / (1.0 - mask_threshold);
 }
 
-// The weight of entry [param index] in the pick at the species mix [param species] (BiomesServer._entry_weight())
-float entry_weight(const int index, const float species) {
-	if (species < 0.0 || mix_place[index] < 0.0) {
-		return probability[index];
-	}
-	return probability[index] * max(0.0, 1.0 - abs(species - mix_place[index]));
-}
-
 // The tree of the grid's cell [param index]: its transform and entry; false where none stands
 bool place(const uint index, out mat4 transform, out int entry) {
 	ivec2 cell = anchor + ivec2(int(index % uint(rows)), int(index / uint(rows))) - ivec2(rows / 2);
@@ -165,21 +154,19 @@ bool place(const uint index, out mat4 transform, out int entry) {
 		return false;
 	}
 	vec2 world = local + origin;
-	// a pixel of a mask area decides: its biome grows where its value is one of the layer's, at its density, mix and height
-	vec4 pixel = biome_mask_at(world);
-	int biome = int(pixel.r * 255.0 + 0.5);
-	bool masked = biome > 0;
-	if (masked && ((biome_values >> min(biome, MASK_VALUE_BITS)) & 1) != 1) {
+	// a mask area decides where it holds the point: its density, 0 growing nothing
+	float area_density = biome_mask_density(world);
+	bool masked = area_density >= 0.0;
+	if (!masked && mask_areas_only) {
 		return false;
 	}
-	float density = masked ? pixel.g : mask_density(local);
+	float density = masked ? area_density : mask_density(local);
 	if (density <= 0.0 || hash01(seed, cell.x, cell.y, 7u) > density) {
 		return false;
 	}
-	float species = masked ? pixel.b : NO_MIX;
 	float total = 0.0;
 	for (int i = 0; i < entry_count; i++) {
-		total += entry_weight(i, species);
+		total += probability[i];
 	}
 	if (total <= 0.0) {
 		return false;
@@ -188,7 +175,7 @@ bool place(const uint index, out mat4 transform, out int entry) {
 	float sum = 0.0;
 	entry = -1;
 	for (int i = 0; i < entry_count; i++) {
-		float weight = entry_weight(i, species);
+		float weight = probability[i];
 		if (weight <= 0.0) {
 			continue;
 		}
@@ -227,8 +214,8 @@ bool place(const uint index, out mat4 transform, out int entry) {
 			return false;
 		}
 	}
-	// the scale: the mask's height where a pixel decides, else three random ratios
-	vec3 ratio = masked ? vec3(pixel.a) : vec3(hash01(seed, cell.x, cell.y, 23u), hash01(seed, cell.x, cell.y, 29u),
+	// the scale: three random ratios
+	vec3 ratio = vec3(hash01(seed, cell.x, cell.y, 23u), hash01(seed, cell.x, cell.y, 29u),
 			hash01(seed, cell.x, cell.y, 31u));
 	vec3 scale = mix(min(scale_low[entry], scale_high[entry]), max(scale_low[entry], scale_high[entry]), ratio);
 	transform = mat4(1.0);

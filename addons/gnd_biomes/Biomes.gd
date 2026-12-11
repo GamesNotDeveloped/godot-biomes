@@ -236,11 +236,11 @@ var _terrain_edit_timer: Timer
         mask_affects_density = value
         _queue_configure()
 
-## The biome values of the mask areas this node grows on (mask_area_set()): bit v set for the R value v of a pixel.
-## A pixel of value AUTO (0) is the ground's to decide, as with no mask area.
-@export var mask_values: int = 0:
+## Only the mask areas grow biomes: a point with no mask area grows nothing, and the terrain's
+## texture is never asked for a masked point. Off: where no area decides, the ground's texture decides, as before.
+@export var mask_areas_only: bool = false:
     set(value):
-        mask_values = value
+        mask_areas_only = value
         _queue_configure()
 
 @export_group("Editor")
@@ -316,12 +316,12 @@ func get_config() -> Dictionary:
         "mask_threshold": mask_threshold,
         "mask_inverse": mask_inverse,
         "mask_affects_density": mask_affects_density,
-        "mask_values": mask_values,
+        "mask_areas_only": mask_areas_only,
         "mask_areas": _mask_areas_list(),
     }
 
 
-## The mask of the area [param area_id] (any key the caller keeps) set: [param image] (RGBA8, see BiomeMask) over the square
+## The mask of the area [param area_id] (any key the caller keeps) set: [param image] (8-bit grayscale, its value the density, see BiomeMask) over the square
 ## of [param size] metres whose corner is [param origin] (world X/Z). The chunks grown on it do not change by themselves:
 ## the caller tells the area they changed (regrow_area()). The image is handed over: the caller does not change it afterwards.
 func mask_area_set(area_id: int, image: Image, origin: Vector2, size: Vector2) -> void:

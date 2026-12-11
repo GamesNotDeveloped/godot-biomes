@@ -23,6 +23,11 @@ the game alike.
 * Enable the plugin: it adds the `BiomesServer` autoload
 * Add a `Biomes` node to the 3D scene, set its `terrain` (a Terrain3D; without one the instances
   stand on what a physics ray finds) and its `terrain_texture` or a mask
+* a mask area (`mask_area_set()`, see `BiomeMask`): one biome's density image, 8-bit grayscale
+  (`Image.FORMAT_L8`), its value the chance an instance grows on the pixel; 0 grows nothing
+* `mask_areas_only` (on `Biomes` and `BiomesGrass`): only the mask areas grow. A point or blade with no
+  mask area grows nothing, and the terrain's texture is not asked for a masked one. Off (the default),
+  the terrain's texture decides where no area does
 * Add `BiomeScatterEntry` resources to its `entries`, each with a model
 * Generate the billboards, mid meshes and shadow meshes in the Biomes panel
 * For grass, add a `BiomesGrass` node with its terrain, its textures and a blade mesh

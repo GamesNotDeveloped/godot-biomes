@@ -27,11 +27,11 @@ extends Node3D
 		terrain_textures = value
 		_queue_configure()
 
-## the biome values of the mask areas this grass grows on (mask_area_set()): bit v set for the R value v of a pixel.
-## A pixel of value AUTO (0) is the ground's to decide, as with no mask area.
-@export var mask_values: int = 0:
+## Only the mask areas grow the blades: a blade with no mask area grows nothing, and the
+## terrain's texture is not asked for it. Off: where no area decides, the ground's texture decides, as before.
+@export var mask_areas_only: bool = false:
 	set(value):
-		mask_values = value
+		mask_areas_only = value
 		_queue_configure()
 
 ## what counts where the terrain's autoshader is on (Biomes.TerrainAutoshader)
@@ -185,7 +185,7 @@ func _notification(what: int) -> void:
 func get_config() -> Dictionary:
 	return {
 		"terrain_textures": terrain_textures,
-		"mask_values": mask_values,
+		"mask_areas_only": mask_areas_only,
 		"mask_areas": _mask_areas_list(),
 		"terrain_autoshader": terrain_autoshader,
 		"terrain_overlay": terrain_overlay,
@@ -204,7 +204,7 @@ func get_config() -> Dictionary:
 
 
 ## The mask of the area [param area_id] (any key the caller keeps) set, as Biomes.mask_area_set(): the blades grow by it
-## where it is not AUTO. The grass is drawn in the world's frame, so the rect is world X/Z (its node's transform is not
+## where it lies: its density. The grass is drawn in the world's frame, so the rect is world X/Z (its node's transform is not
 ## used). The image is handed over: the caller does not change it afterwards.
 func mask_area_set(area_id: int, image: Image, origin: Vector2, size: Vector2) -> void:
 	_mask_areas[area_id] = {"rect": Rect2(origin, size), "image": image}
