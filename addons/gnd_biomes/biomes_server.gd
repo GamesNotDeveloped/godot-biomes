@@ -1321,11 +1321,10 @@ func _add_multimeshes(scatter: Scatter, chunk: Dictionary, chunk_transform: Tran
                     transforms.size(), range_begin, range_end, shadow)
 
 
-## Where an entry's model (or its mid model) ends: its billboards' distance, 0 (no limit) without
-## billboards
+## Where an entry's model (or its mid model) ends: its billboard_lod_distance, the distance it hands over at - with
+## or without billboards (a model without one is not drawn past it)
 static func _near_end(entry: Dictionary) -> float:
-    var lod: float = entry["billboard_lod_distance"]
-    return lod if entry["billboard_parts"] and lod > 0.0 else 0.0
+    return entry["billboard_lod_distance"]
 
 
 ## Where an entry's mid model takes over from its model: mid_lod_distance, within [param near_end];
