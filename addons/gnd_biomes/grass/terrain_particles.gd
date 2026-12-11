@@ -154,6 +154,14 @@ func _validate_property(property: Dictionary) -> void:
 	property.hint_string = ",".join(names)
 
 
+func _init() -> void:
+	# the grid the defaults describe: rows, amount and the draw distance are computed by the setters, which
+	# a node made by code (not read from a scene, which stores them) never runs
+	self.instance_spacing = instance_spacing
+	self.cell_width = cell_width
+	self.grid_width = grid_width
+
+
 func _ready() -> void:
 	if not terrain:
 		var parent: Node = get_parent()
