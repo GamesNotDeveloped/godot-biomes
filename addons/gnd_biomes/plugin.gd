@@ -9,27 +9,9 @@ const SERVER_PATH := "res://addons/gnd_biomes/biomes_server.gd"
 # no TerrainPatch3D (a forest demo script) and no icon of the demo project
 const BIOMES_ICON: Texture2D = null
 const PANEL_TITLE := "Biomes"
-const BILLBOARD_PADDING := 1.15
 const OVERWRITE_SKIP := 0
 const OVERWRITE_OVERWRITE := 1
 const RESOLUTION_PRESETS := [256, 512, 1024]
-## A model simplified (a shadow mesh, a mid model): its solid parts (trunk, branches) kept to a share
-## of their triangles by Godot's meshoptimizer, its cards (leaves) to a share of them, each grown to
-## cover as much - a shadow's coarser than a mid model's, seen from 25 m on; a model of fewer
-## triangles gets none - it costs no more itself
-const SHADOW_SOLID_SHARE := 0.15
-const SHADOW_CARD_SHARE := 0.2
-const MID_SOLID_SHARE := 0.3
-const MID_CARD_SHARE := 0.35
-const SIMPLIFIED_MIN_TRIANGLES := 1000
-## A surface whose pieces (triangles joined by their vertices) have this many triangles on average at
-## most is of cards
-const CARD_TRIANGLES_MAX := 4
-## Godot's meshoptimizer LODs of a shadow mesh's solid parts: normals merged and split at these [deg]
-const SHADOW_NORMAL_MERGE_ANGLE := 60.0
-const SHADOW_NORMAL_SPLIT_ANGLE := 25.0
-## The alpha scissor of a card's shadow when its material says none
-const SHADOW_ALPHA_SCISSOR_DEFAULT := 0.5
 
 var _current_biomes: Biomes
 var _current_paint_target: Node3D
@@ -46,9 +28,6 @@ var _billboard_output_dir_button: Button
 var _generate_billboards_button: Button
 var _generate_shadows_button: Button
 var _generate_mids_button: Button
-## What a simplified model is for: an entry's shadow mesh (shadow_scene, a material casting the shadow
-## alone) or its mid model (mid_scene, the model's own materials)
-enum Simplified { SHADOW, MID }
 var _status_label: Label
 var _save_dialog: FileDialog
 var _billboard_dir_dialog: FileDialog
@@ -214,13 +193,13 @@ func _build_panel() -> void:
     _generate_shadows_button = Button.new()
     _generate_shadows_button.text = "Generate Shadow Meshes"
     _generate_shadows_button.tooltip_text = "Each entry's model simplified, without wind, to cast its shadow alone (shadow.tscn)"
-    _generate_shadows_button.pressed.connect(_on_generate_simplified_pressed.bind(Simplified.SHADOW))
+    _generate_shadows_button.pressed.connect(_on_generate_simplified_pressed.bind(BiomesBaker.Simplified.SHADOW))
     _billboard_row.add_child(_generate_shadows_button)
 
     _generate_mids_button = Button.new()
     _generate_mids_button.text = "Generate Mid Meshes"
     _generate_mids_button.tooltip_text = "Each entry's model simplified, with its own materials, drawn from Mid LOD Distance (mid.tscn)"
-    _generate_mids_button.pressed.connect(_on_generate_simplified_pressed.bind(Simplified.MID))
+    _generate_mids_button.pressed.connect(_on_generate_simplified_pressed.bind(BiomesBaker.Simplified.MID))
     _billboard_row.add_child(_generate_mids_button)
 
     _status_label = _biomes_panel.get("status_label")
@@ -661,13 +640,13 @@ func _generate_billboard_for_entry(biomes: Biomes, entry: BiomeScatterEntry, ent
     if biomes == null or entry == null:
         return {"status": "failed"}
 
-    var source := _instantiate_billboard_source(entry, entry_index)
+    var source: Dictionary = BiomesBaker.source_of(entry, entry_index)
     if source.is_empty():
         return {"status": "skipped"}
 
     var base_dir := "%s/%s/%s" % [
         _get_billboard_output_root(biomes),
-        _sanitize_asset_name(biomes.name),
+        BiomesBaker.sanitize_asset_name(biomes.name),
         "%02d_%s" % [entry_index, source["name"]]
     ]
     var png_path := "%s/billboard.png" % base_dir
@@ -681,59 +660,23 @@ func _generate_billboard_for_entry(biomes: Biomes, entry: BiomeScatterEntry, ent
         source["root"].free()
         return {"status": "failed"}
 
-    var render_result: Dictionary = await _render_billboard_image(source["root"], resolution)
+    var render_result: Dictionary = await BiomesBaker.billboard_image(source["root"], resolution, self)
     source["root"].free()
     if render_result.is_empty():
         return {"status": "failed"}
 
     var image := render_result["image"] as Image
-    var quad_size := render_result["quad_size"] as Vector2
-    if image == null or image.is_empty() or quad_size == Vector2.ZERO:
-        return {"status": "failed"}
-
     if image.save_png(png_path) != OK:
         return {"status": "failed"}
 
-    var texture := ImageTexture.create_from_image(image)
-    if texture == null:
-        return {"status": "failed"}
-
-    var material := StandardMaterial3D.new()
-    material.resource_name = "%s_billboard_material" % source["name"]
-    material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-    material.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
-    material.cull_mode = BaseMaterial3D.CULL_DISABLED
-    material.roughness = 1.0
-    material.metallic_specular = 0.0
-    material.albedo_texture = texture
-    material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-    if ResourceSaver.save(material, material_path) != OK:
+    if ResourceSaver.save(BiomesBaker.billboard_material(image, source["name"]), material_path) != OK:
         return {"status": "failed"}
     var saved_material := ResourceLoader.load(material_path, "Material", ResourceLoader.CACHE_MODE_REPLACE) as Material
     if saved_material == null:
         return {"status": "failed"}
 
-    var quad_mesh := QuadMesh.new()
-    quad_mesh.size = quad_size
-    quad_mesh.material = saved_material
-
-    var root := Node3D.new()
-    root.name = "%sBillboard" % source["name"].capitalize()
-
-    var mesh_instance := MeshInstance3D.new()
-    mesh_instance.name = "Billboard"
-    mesh_instance.mesh = quad_mesh
-    mesh_instance.position = Vector3(0.0, quad_size.y * 0.5, 0.0)
-    root.add_child(mesh_instance)
-    mesh_instance.owner = root
-
-    var packed_scene := PackedScene.new()
-    if packed_scene.pack(root) != OK:
-        root.free()
-        return {"status": "failed"}
-    root.free()
-
-    if ResourceSaver.save(packed_scene, scene_path) != OK:
+    var packed_scene := BiomesBaker.billboard_scene(saved_material, render_result["quad_size"], source["name"])
+    if packed_scene == null or ResourceSaver.save(packed_scene, scene_path) != OK:
         return {"status": "failed"}
 
     var saved_scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_REPLACE) as PackedScene
@@ -742,219 +685,53 @@ func _generate_billboard_for_entry(biomes: Biomes, entry: BiomeScatterEntry, ent
 
     entry.billboard_scene = saved_scene
     if entry.billboard_lod_distance <= 0.0:
-        entry.billboard_lod_distance = 60.0
+        entry.billboard_lod_distance = BiomesBaker.BILLBOARD_LOD_DISTANCE_DEFAULT
     return {"status": "generated"}
 
 
-func _on_generate_simplified_pressed(kind: Simplified) -> void:
+func _on_generate_simplified_pressed(kind: BiomesBaker.Simplified) -> void:
     if _current_biomes == null or _billboard_generation_running:
         return
     _apply_billboard_output_dir_from_ui()
     _generate_simplified_for_current_biomes.call_deferred(kind)
 
 
-## The edited layer's simplified models of [param kind]: each entry's model of SIMPLIFIED_MIN_TRIANGLES
-## or more simplified (_simplify_surface()), its parts where they stand in the model - a shadow mesh
-## with a material casting the shadow alone, without wind (_shadow_material()), a mid model with the
-## model's own materials; saved as <output dir>/<layer>/<entry>/shadow.tscn or mid.tscn and set as the
+## The edited layer's simplified models of [param kind] (BiomesBaker.simplified()): each entry's model of
+## SIMPLIFIED_MIN_TRIANGLES or more triangles, saved as <output dir>/<layer>/<entry>/shadow.tscn or mid.tscn and set as the
 ## entry's shadow_scene or mid_scene
-func _generate_simplified_for_current_biomes(kind: Simplified) -> void:
+func _generate_simplified_for_current_biomes(kind: BiomesBaker.Simplified) -> void:
     if _current_biomes == null:
         return
     var biomes := _current_biomes
     _billboard_generation_running = true
     _refresh_panel_state()
-    var made := 0
-    var report := PackedStringArray()
+    var made := PackedStringArray()
+    var is_shadow := kind == BiomesBaker.Simplified.SHADOW
     for index in biomes.entries.size():
         var entry := biomes.entries[index]
         if entry == null:
             continue
-        var source := _instantiate_billboard_source(entry, index)
-        if source.is_empty():
+        var packed_scene := BiomesBaker.simplified(entry, index, kind)
+        if packed_scene == null:
             continue
-        var found: Array = []
-        _collect_mesh_instances(source["root"], Transform3D.IDENTITY, found)
-        var before := 0
-        for item: Array in found:
-            for surface in (item[0] as MeshInstance3D).mesh.get_surface_count():
-                before += (item[0] as MeshInstance3D).mesh.surface_get_array_index_len(surface) / 3
-        if before < SIMPLIFIED_MIN_TRIANGLES:
-            source["root"].free()
-            continue
-        var model := Node3D.new()
-        model.name = "%s%s" % [String(source["name"]).capitalize().replace(" ", ""), "Shadow" if kind == Simplified.SHADOW else "Mid"]
-        var after := 0
-        for item: Array in found:
-            var source_instance: MeshInstance3D = item[0]
-            var mesh := ArrayMesh.new()
-            for surface in source_instance.mesh.get_surface_count():
-                var simplified: Dictionary = _simplify_surface(source_instance.mesh.surface_get_arrays(surface),
-                        SHADOW_SOLID_SHARE if kind == Simplified.SHADOW else MID_SOLID_SHARE,
-                        SHADOW_CARD_SHARE if kind == Simplified.SHADOW else MID_CARD_SHARE)
-                mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, simplified["arrays"])
-                var material: Material = source_instance.get_active_material(surface)
-                mesh.surface_set_material(mesh.get_surface_count() - 1,
-                        _shadow_material(material, simplified["cards"]) if kind == Simplified.SHADOW else material)
-                after += (simplified["arrays"][Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
-            var part := MeshInstance3D.new()
-            part.name = source_instance.name
-            part.transform = item[1]
-            part.mesh = mesh
-            model.add_child(part)
-            part.owner = model
-        source["root"].free()
-        var directory := "%s/%s/%02d_%s" % [_get_billboard_output_root(biomes), _sanitize_asset_name(biomes.name), index, source["name"]]
+        var directory := "%s/%s/%02d_%s" % [_get_billboard_output_root(biomes),
+                BiomesBaker.sanitize_asset_name(biomes.name), index, BiomesBaker.name_of(entry, index)]
         DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(directory))
-        var path := directory.path_join("shadow.tscn" if kind == Simplified.SHADOW else "mid.tscn")
-        var packed := PackedScene.new()
-        if packed.pack(model) == OK and ResourceSaver.save(packed, path) == OK:
-            var saved := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_REPLACE) as PackedScene
-            if kind == Simplified.SHADOW:
-                entry.shadow_scene = saved
-            else:
-                entry.mid_scene = saved
-            made += 1
-            report.append("%s %d -> %d" % [source["name"], before, after])
-        model.free()
+        var path := directory.path_join("shadow.tscn" if is_shadow else "mid.tscn")
+        if ResourceSaver.save(packed_scene, path) != OK:
+            continue
+        var saved := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_REPLACE) as PackedScene
+        if is_shadow:
+            entry.shadow_scene = saved
+        else:
+            entry.mid_scene = saved
+        made.append(BiomesBaker.name_of(entry, index))
     await _rescan_filesystem()
     _billboard_generation_running = false
     _refresh_panel_state()
     if is_instance_valid(biomes):
         biomes.regenerate()
-    _status_label.text = "%s: %d (%s)." % ["Shadow meshes" if kind == Simplified.SHADOW else "Mid meshes", made, ", ".join(report)]
-
-
-## The MeshInstance3Ds under [param node] with their transforms relative to it: [instance, transform]
-func _collect_mesh_instances(node: Node, parent: Transform3D, found: Array) -> void:
-    for child in node.get_children():
-        var local: Transform3D = parent * (child as Node3D).transform if child is Node3D else parent
-        if child is MeshInstance3D and (child as MeshInstance3D).mesh:
-            found.append([child, local])
-        _collect_mesh_instances(child, local, found)
-
-
-## A surface's arrays simplified: {arrays, cards}. Cards (_card_pieces(): many pieces of a few
-## triangles) kept [param card_share] of, evenly, each grown about its middle by sqrt(1 / card_share);
-## a solid surface to the first of Godot's meshoptimizer LODs within [param solid_share] of its
-## triangles. Positions, normals, uvs kept, and tangents - a mid model is lit as the model is.
-static func _simplify_surface(source: Array, solid_share: float, card_share: float) -> Dictionary:
-    var arrays: Array = []
-    arrays.resize(Mesh.ARRAY_MAX)
-    var vertices: PackedVector3Array = source[Mesh.ARRAY_VERTEX]
-    arrays[Mesh.ARRAY_NORMAL] = source[Mesh.ARRAY_NORMAL]
-    arrays[Mesh.ARRAY_TANGENT] = source[Mesh.ARRAY_TANGENT]
-    arrays[Mesh.ARRAY_TEX_UV] = source[Mesh.ARRAY_TEX_UV]
-    var indices: PackedInt32Array = source[Mesh.ARRAY_INDEX]
-    var triangles := indices.size() / 3
-    var pieces := _card_pieces(vertices, indices)
-    var cards := pieces.size() * CARD_TRIANGLES_MAX >= triangles
-    var kept := PackedInt32Array()
-    if cards:
-        var grow := sqrt(1.0 / card_share)
-        var seen := 0
-        for piece: Array in pieces.values():
-            seen += 1
-            # evenly: a card where the running share passes a whole one
-            if floori(seen * card_share) == floori((seen - 1) * card_share):
-                continue
-            var used := {}
-            var middle := Vector3.ZERO
-            for t: int in piece:
-                for k in 3:
-                    used[indices[t + k]] = true
-            for v: int in used:
-                middle += vertices[v]
-            middle /= used.size()
-            for v: int in used:
-                vertices[v] = middle + (vertices[v] - middle) * grow
-            for t: int in piece:
-                kept.append(indices[t])
-                kept.append(indices[t + 1])
-                kept.append(indices[t + 2])
-    else:
-        var importer := ImporterMesh.new()
-        importer.add_surface(Mesh.PRIMITIVE_TRIANGLES, source)
-        importer.generate_lods(SHADOW_NORMAL_MERGE_ANGLE, SHADOW_NORMAL_SPLIT_ANGLE, [])
-        kept = indices
-        for lod in importer.get_surface_lod_count(0):
-            kept = importer.get_surface_lod_indices(0, lod)
-            if kept.size() / 3 <= triangles * solid_share:
-                break
-    arrays[Mesh.ARRAY_VERTEX] = vertices
-    arrays[Mesh.ARRAY_INDEX] = kept
-    return {"arrays": arrays, "cards": cards}
-
-
-## The pieces of a surface: its triangles (their first index) by the piece they belong to, triangles
-## sharing a vertex being of one
-static func _card_pieces(vertices: PackedVector3Array, indices: PackedInt32Array) -> Dictionary:
-    var parent := PackedInt32Array()
-    parent.resize(vertices.size())
-    for v in vertices.size():
-        parent[v] = v
-    var find := func(f: Callable, v: int) -> int:
-        while not parent[v] == v:
-            parent[v] = parent[parent[v]]
-            v = parent[v]
-        return v
-    for t in range(0, indices.size(), 3):
-        var a: int = find.call(find, indices[t])
-        for k in [1, 2]:
-            var b: int = find.call(find, indices[t + k])
-            if not a == b:
-                parent[b] = a
-    var pieces := {}
-    for t in range(0, indices.size(), 3):
-        var piece: int = find.call(find, indices[t])
-        if not pieces.has(piece):
-            pieces[piece] = []
-        pieces[piece].append(t)
-    return pieces
-
-
-## A shadow mesh's material: unshaded, both sides, without wind; a card's cut out of its texture as
-## [param source] cuts it (alpha_scissor_threshold of a shader, or of a BaseMaterial3D)
-static func _shadow_material(source: Material, cards: bool) -> StandardMaterial3D:
-    var material := StandardMaterial3D.new()
-    material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-    material.cull_mode = BaseMaterial3D.CULL_DISABLED
-    if not cards:
-        return material
-    var texture: Texture2D = null
-    var threshold: Variant = null
-    if source is BaseMaterial3D:
-        texture = (source as BaseMaterial3D).albedo_texture
-        threshold = (source as BaseMaterial3D).alpha_scissor_threshold
-    elif source is ShaderMaterial:
-        texture = (source as ShaderMaterial).get_shader_parameter("albedo_texture") as Texture2D
-        threshold = (source as ShaderMaterial).get_shader_parameter("alpha_scissor_threshold")
-    material.albedo_texture = texture
-    material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-    material.alpha_scissor_threshold = float(threshold) if threshold != null else SHADOW_ALPHA_SCISSOR_DEFAULT
-    return material
-
-
-func _instantiate_billboard_source(entry: BiomeScatterEntry, entry_index: int) -> Dictionary:
-    if entry.mesh_scene != null:
-        var instance := entry.mesh_scene.instantiate()
-        if instance != null:
-            return {
-                "root": instance,
-                "name": _source_name_from_resource(entry.mesh_scene, "entry_%s" % entry_index)
-            }
-
-    if entry.mesh != null:
-        var root := Node3D.new()
-        var mesh_instance := MeshInstance3D.new()
-        mesh_instance.mesh = entry.mesh
-        root.add_child(mesh_instance)
-        return {
-            "root": root,
-            "name": _source_name_from_resource(entry.mesh, "entry_%s_mesh" % entry_index)
-        }
-
-    return {}
+    _status_label.text = "%s: %d (%s)." % ["Shadow meshes" if is_shadow else "Mid meshes", made.size(), ", ".join(made)]
 
 
 func _should_skip_billboard_generation(entry: BiomeScatterEntry, png_path: String, material_path: String, scene_path: String, overwrite_mode: int) -> bool:
@@ -986,223 +763,6 @@ func _node_has_mesh_instances(node: Node) -> bool:
         if _node_has_mesh_instances(child_node):
             return true
     return false
-
-
-func _render_billboard_image(source_root: Node, resolution: int) -> Dictionary:
-    var bounds := _compute_scene_bounds(source_root)
-    if not bool(bounds.get("has_bounds", false)):
-        return {}
-
-    var aabb := bounds["aabb"] as AABB
-    if aabb.size == Vector3.ZERO:
-        return {}
-
-    var quad_size := Vector2(maxf(aabb.size.x, 0.01), maxf(aabb.size.y, 0.01))
-    var depth := maxf(aabb.size.z, 0.01)
-    var focus := Vector3(0.0, quad_size.y * 0.5, 0.0)
-    var offset := Vector3(
-        -(aabb.position.x + aabb.size.x * 0.5),
-        -aabb.position.y,
-        -(aabb.position.z + aabb.size.z * 0.5)
-    )
-
-    var viewport := SubViewport.new()
-    viewport.name = "__billboard_viewport"
-    viewport.size = Vector2i(resolution, resolution)
-    viewport.transparent_bg = true
-    viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-    viewport.msaa_3d = Viewport.MSAA_4X
-    viewport.use_hdr_2d = false
-    viewport.own_world_3d = true
-    add_child(viewport)
-
-    var scene_root := Node3D.new()
-    viewport.add_child(scene_root)
-
-    var holder := Node3D.new()
-    holder.position = offset
-    scene_root.add_child(holder)
-    holder.add_child(source_root)
-
-    var environment := Environment.new()
-    environment.background_mode = Environment.BG_COLOR
-    environment.background_color = Color(0.0, 0.0, 0.0, 0.0)
-    environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-    environment.ambient_light_color = Color(1.0, 1.0, 1.0, 1.0)
-    environment.ambient_light_energy = 0.85
-
-    var world_environment := WorldEnvironment.new()
-    world_environment.environment = environment
-    scene_root.add_child(world_environment)
-
-    var key_light := DirectionalLight3D.new()
-    key_light.light_energy = 1.35
-    key_light.rotation_degrees = Vector3(-42.0, -25.0, 0.0)
-    scene_root.add_child(key_light)
-
-    var fill_light := DirectionalLight3D.new()
-    fill_light.light_energy = 0.6
-    fill_light.rotation_degrees = Vector3(-20.0, 150.0, 0.0)
-    scene_root.add_child(fill_light)
-
-    var camera := Camera3D.new()
-    camera.projection = Camera3D.PROJECTION_ORTHOGONAL
-    camera.keep_aspect = Camera3D.KEEP_HEIGHT
-    camera.size = maxf(quad_size.x, quad_size.y) * BILLBOARD_PADDING
-    camera.near = 0.05
-    camera.far = maxf(depth + quad_size.y + 20.0, 100.0)
-    camera.position = Vector3(0.0, focus.y, depth + maxf(quad_size.x, quad_size.y) * 2.0 + 2.0)
-    scene_root.add_child(camera)
-    camera.current = true
-    camera.look_at_from_position(camera.position, focus, Vector3.UP)
-
-    await get_tree().process_frame
-    await RenderingServer.frame_post_draw
-
-    var image := viewport.get_texture().get_image()
-    viewport.queue_free()
-    if image == null or image.is_empty():
-        return {}
-    if image.is_compressed():
-        image.decompress()
-    if image.get_format() != Image.FORMAT_RGBA8:
-        image.convert(Image.FORMAT_RGBA8)
-    image.fix_alpha_edges()
-
-    var alpha_rect := _find_image_alpha_rect(image)
-    if alpha_rect.size.x <= 0 or alpha_rect.size.y <= 0:
-        return {}
-    var world_per_pixel := camera.size / float(resolution)
-    var cropped_size := alpha_rect.size
-    image = image.get_region(alpha_rect)
-    return {
-        "image": image,
-        "quad_size": Vector2(
-            maxf(float(cropped_size.x) * world_per_pixel, 0.01),
-            maxf(float(cropped_size.y) * world_per_pixel, 0.01)
-        )
-    }
-
-
-func _compute_scene_bounds(root: Node) -> Dictionary:
-    var state := {
-        "has_bounds": false,
-        "min": Vector3.ZERO,
-        "max": Vector3.ZERO
-    }
-    _append_scene_bounds(root, Transform3D.IDENTITY, state)
-    if not state["has_bounds"]:
-        return {"has_bounds": false}
-
-    var min_point: Vector3 = state["min"]
-    var max_point: Vector3 = state["max"]
-    return {
-        "has_bounds": true,
-        "aabb": AABB(min_point, max_point - min_point)
-    }
-
-
-func _append_scene_bounds(node: Node, parent_transform: Transform3D, state: Dictionary) -> void:
-    var local_transform := parent_transform
-    var node_3d := node as Node3D
-    if node_3d != null:
-        local_transform = parent_transform * node_3d.transform
-
-    var mesh_instance := node as MeshInstance3D
-    if mesh_instance != null and mesh_instance.mesh != null:
-        var mesh_aabb := mesh_instance.mesh.get_aabb()
-        for corner in _aabb_corners(mesh_aabb):
-            var point := local_transform * corner
-            if not state["has_bounds"]:
-                state["has_bounds"] = true
-                state["min"] = point
-                state["max"] = point
-            else:
-                state["min"] = Vector3(
-                    minf(state["min"].x, point.x),
-                    minf(state["min"].y, point.y),
-                    minf(state["min"].z, point.z)
-                )
-                state["max"] = Vector3(
-                    maxf(state["max"].x, point.x),
-                    maxf(state["max"].y, point.y),
-                    maxf(state["max"].z, point.z)
-                )
-
-    for child in node.get_children():
-        var child_node := child as Node
-        if child_node == null:
-            continue
-        _append_scene_bounds(child_node, local_transform, state)
-
-
-func _aabb_corners(aabb: AABB) -> Array[Vector3]:
-    var position := aabb.position
-    var size := aabb.size
-    return [
-        position,
-        position + Vector3(size.x, 0.0, 0.0),
-        position + Vector3(0.0, size.y, 0.0),
-        position + Vector3(0.0, 0.0, size.z),
-        position + Vector3(size.x, size.y, 0.0),
-        position + Vector3(size.x, 0.0, size.z),
-        position + Vector3(0.0, size.y, size.z),
-        position + size
-    ]
-
-
-func _find_image_alpha_rect(image: Image, alpha_threshold: float = 0.01) -> Rect2i:
-    var width := image.get_width()
-    var height := image.get_height()
-    var min_x := width
-    var min_y := height
-    var max_x := -1
-    var max_y := -1
-
-    for y in range(height):
-        for x in range(width):
-            if image.get_pixel(x, y).a <= alpha_threshold:
-                continue
-            min_x = mini(min_x, x)
-            min_y = mini(min_y, y)
-            max_x = maxi(max_x, x)
-            max_y = maxi(max_y, y)
-
-    if max_x < min_x or max_y < min_y:
-        return Rect2i()
-    return Rect2i(min_x, min_y, (max_x - min_x) + 1, (max_y - min_y) + 1)
-
-
-func _source_name_from_resource(resource: Resource, fallback: String) -> String:
-    if resource == null:
-        return _sanitize_asset_name(fallback)
-    if not resource.resource_path.is_empty():
-        return _sanitize_asset_name(resource.resource_path.get_file().get_basename())
-    if not resource.resource_name.is_empty():
-        return _sanitize_asset_name(resource.resource_name)
-    return _sanitize_asset_name(fallback)
-
-
-func _sanitize_asset_name(value: String) -> String:
-    var result := ""
-    for character in value.to_lower():
-        var code := character.unicode_at(0)
-        var is_lower := code >= 97 and code <= 122
-        var is_digit := code >= 48 and code <= 57
-        if is_lower or is_digit:
-            result += character
-        elif character == "_" or character == "-":
-            result += character
-        else:
-            result += "_"
-
-    result = result.strip_edges()
-    while result.contains("__"):
-        result = result.replace("__", "_")
-    result = result.trim_prefix("_").trim_suffix("_")
-    if result.is_empty():
-        return "billboard"
-    return result
 
 
 func _get_billboard_output_root(biomes: Biomes) -> String:
