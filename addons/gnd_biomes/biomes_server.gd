@@ -70,12 +70,13 @@ const REGION_MAP_SIZE: int = 32
 const HIGH_QUALITY_PARAMETER: StringName = &"gnd_high_quality_foliage"
 ## The camera's position of none (_camera_position())
 const NO_CAMERA: Vector3 = Vector3(INF, INF, INF)
-## The mask areas the grass's shader reads at most (grass/particles.gdshader's BIOME_MASKS_MAX)
+## The mask areas the shaders read at most (biome_mask.gdshaderinc's BIOME_MASKS_MAX)
 const BIOME_MASKS_MAX: int = 16
 ## The species mix of a point with no mask (_pick_entry()): every entry keeps its probability
 const NO_MIX: float = -1.0
-## The biome values a mask area's bits of Biomes.mask_values reach (an int's bits, the sign's aside)
-const MASK_VALUE_BITS: int = 63
+## The bit of Biomes.mask_values a biome value reads: the shaders' int shifts 31 bits, a higher value reads
+## the 31st (the CPU does the same, so both agree)
+const MASK_VALUE_BITS: int = 31
 
 enum MaskChannel { RED, GREEN, BLUE, ALPHA, LUMINANCE }
 ## A model part's shadow: as the biome's shadow_casting says, none (its entry's shadow_scene casts
@@ -84,6 +85,70 @@ enum PartShadow { CAST, NONE, ONLY }
 ## What grows where the terrain's autoshader is on - nothing, as on the texture painted there, or
 ## as on the texture the autoshader shows by the slope
 enum TerrainAutoshader { NOTHING, BASE_TEXTURE, AUTOSHADER_TEXTURE }
+
+
+## The mask areas a shader reads (BiomeMask): the BIOME_MASKS_MAX nearest the camera, in their order - the shader reads
+## the first holding a point, as BiomeMask.sample() does -, their images one texture array (a layer each: the areas of
+## a node are all of one size), their rects (world X/Z corner and size), how many of them
+class MaskSet:
+    ## The areas built (the chosen ones)
+    var areas: Array[Dictionary] = []
+    var textures: Texture2DArray = null
+    var rects: PackedVector4Array = PackedVector4Array()
+    var count: int = 0
+
+    func _init() -> void:
+        var none: Array[Dictionary] = []
+        build(none)
+
+    ## Chooses the BIOME_MASKS_MAX areas of [param all] nearest to [param camera] (world X/Z; see nearest()) and builds
+    ## them when they differ from the areas built
+    func choose(all: Array[Dictionary], camera: Vector2, reach: float) -> void:
+        var chosen: Array[Dictionary] = nearest(all, camera, reach)
+        if not chosen == areas:
+            build(chosen)
+
+    ## Builds the [param chosen] areas: their texture array and rects
+    func build(chosen: Array[Dictionary]) -> void:
+        areas = chosen
+        var images: Array[Image] = []
+        rects = PackedVector4Array()
+        for area: Dictionary in chosen:
+            var rect: Rect2 = area["rect"]
+            images.append(area["image"])
+            rects.append(Vector4(rect.position.x, rect.position.y, rect.size.x, rect.size.y))
+        count = images.size()
+        rects.resize(BIOME_MASKS_MAX)
+        if images.is_empty():
+            images.append(Image.create_empty(1, 1, false, Image.FORMAT_RGBA8))
+        textures = Texture2DArray.new()
+        textures.create_from_images(images)
+
+    ## The BIOME_MASKS_MAX areas of [param all] nearest to [param camera] (the distance from the point to a rect), in the
+    ## order of [param all]; a warning when more of them lie within [param reach] than the shaders read
+    static func nearest(all: Array[Dictionary], camera: Vector2, reach: float) -> Array[Dictionary]:
+        var distances: PackedFloat32Array = PackedFloat32Array()
+        for area: Dictionary in all:
+            var rect: Rect2 = area["rect"]
+            var closest: Vector2 = Vector2(clampf(camera.x, rect.position.x, rect.end.x), clampf(camera.y, rect.position.y, rect.end.y))
+            distances.append(closest.distance_to(camera))
+        var order: Array = range(all.size())
+        order.sort_custom(func(a: int, b: int) -> bool:
+            if distances[a] == distances[b]:
+                return a < b
+            return distances[a] < distances[b])
+        var within: int = 0
+        for distance: float in distances:
+            if distance <= reach:
+                within += 1
+        if within > BIOME_MASKS_MAX:
+            push_warning("%d biome mask areas lie within reach, the shaders read %d: the farther ones grow no biome" % [within, BIOME_MASKS_MAX])
+        var kept: Array = order.slice(0, BIOME_MASKS_MAX)
+        kept.sort()
+        var chosen: Array[Dictionary] = []
+        for index: int in kept:
+            chosen.append(all[index])
+        return chosen
 
 
 ## A biome of blades (BiomesGrass): a grid_width x grid_width grid of particles, each cell_width
@@ -106,11 +171,8 @@ class Grass:
     var camera_cell: Vector2i = NO_CELL
     ## Where the camera was when the process material was last told it; INF: not told yet
     var last_position: Vector3 = Vector3.INF
-    ## The mask areas the shader reads (_biome_masks_build()): their images as one texture array, their rects (world
-    ## X/Z corner and size), how many of them
-    var mask_textures: Texture2DArray = null
-    var mask_rects: PackedVector4Array = PackedVector4Array()
-    var mask_count: int = 0
+    ## The mask areas the shader reads, the nearest to the camera (_grass_masks())
+    var masks: MaskSet = MaskSet.new()
 
 
 ## A biome of scattered models (Biomes)
@@ -146,6 +208,8 @@ class Scatter:
     var far: Dictionary = {}
     ## Where the camera was when what is drawn where was decided last (_apply_chunk())
     var view: Vector3 = Vector3.INF
+    ## The mask areas the far trees read, the nearest to the camera (_far_masks())
+    var masks: MaskSet = MaskSet.new()
     ## The chunks around the camera's chunk to grow: their offsets from it, nearest first - planned
     ## when the distance or the chunk's size changes (plan: [distance, size]), the same wherever the
     ## camera is - the camera's chunk, and the next offset to look at
@@ -310,7 +374,7 @@ func _on_terrain_maps_changed() -> void:
 func grass_configure(rid: RID, config: Dictionary) -> void:
     var grass: Grass = _grasses.get(rid)
     grass.config = config
-    _biome_masks_build(grass)
+    _grass_masks(grass, _camera_position())
     _create_grid(grass)
 
 
@@ -318,28 +382,16 @@ func grass_configure(rid: RID, config: Dictionary) -> void:
 func grass_set_mask_areas(rid: RID, areas: Array[Dictionary]) -> void:
     var grass: Grass = _grasses.get(rid)
     grass.config["mask_areas"] = areas
-    _biome_masks_build(grass)
+    _grass_masks(grass, _camera_position())
     if not grass.particles.is_empty():
         _set_process_parameters(grass)
 
 
-## The mask areas of the grass as the shader reads them: their images one texture array (a layer each, in their order),
-## their rects, their count. With none, a one-pixel layer stands in for the array, and no area is read.
-func _biome_masks_build(grass: Grass) -> void:
-    var images: Array[Image] = []
-    grass.mask_rects = PackedVector4Array()
-    for area: Dictionary in grass.config["mask_areas"]:
-        if images.size() == BIOME_MASKS_MAX:
-            break
-        var rect: Rect2 = area["rect"]
-        images.append(area["image"])
-        grass.mask_rects.append(Vector4(rect.position.x, rect.position.y, rect.size.x, rect.size.y))
-    grass.mask_count = images.size()
-    grass.mask_rects.resize(BIOME_MASKS_MAX)
-    if images.is_empty():
-        images.append(Image.create_empty(1, 1, false, Image.FORMAT_RGBA8))
-    grass.mask_textures = Texture2DArray.new()
-    grass.mask_textures.create_from_images(images)
+## The mask areas the blades' shader reads: the nearest to the camera, within the grid's reach
+func _grass_masks(grass: Grass, camera: Vector3) -> void:
+    var config: Dictionary = grass.config
+    var reach: float = float(config["rows"]) * float(config["instance_spacing"]) * float(config["grid_width"])
+    grass.masks.choose(config["mask_areas"], Vector2(camera.x, camera.z), reach)
 
 
 func _create_grid(grass: Grass) -> void:
@@ -420,6 +472,8 @@ func _place_grass(grass: Grass, camera: Vector3) -> void:
     if camera_cell == grass.camera_cell:
         return
     grass.camera_cell = camera_cell
+    _grass_masks(grass, camera)
+    _set_process_parameters(grass)
     var grid_width: int = config["grid_width"]
     var window: Vector2i = camera_cell - Vector2i.ONE * (grid_width / 2)
     for index: int in grass.particles.size():
@@ -469,10 +523,7 @@ func _set_process_parameters(grass: Grass) -> void:
     RenderingServer.material_set_param(process, "max_dist", config["min_draw_distance"])
     # the textures grown on, read as a scatter reads them (_terrain_texture_at())
     RenderingServer.material_set_param(process, "allowed_ids", config["terrain_textures"])
-    RenderingServer.material_set_param(process, "biome_masks", grass.mask_textures.get_rid())
-    RenderingServer.material_set_param(process, "biome_mask_rects", grass.mask_rects)
-    RenderingServer.material_set_param(process, "biome_mask_count", grass.mask_count)
-    RenderingServer.material_set_param(process, "biome_values", config["mask_values"])
+    _set_masks(process, grass.masks, config["mask_values"])
     RenderingServer.material_set_param(process, "autoshader_mode", config["terrain_autoshader"])
     RenderingServer.material_set_param(process, "use_overlay", config["terrain_overlay"])
 
@@ -562,6 +613,8 @@ func scatter_set_mask_areas(rid: RID, areas: Array[Dictionary]) -> void:
     scatter.generation += 1
     scatter.config["mask_areas"] = areas
     scatter.next = 0
+    if not scatter.far.is_empty():
+        _far_masks(scatter)
 
 
 ## The chunks under [param area] (global; the terrain painted there) grow again
@@ -627,6 +680,14 @@ func _camera_position() -> Vector3:
         var editor_viewport: SubViewport = Engine.get_singleton("EditorInterface").get_editor_viewport_3d(0)
         camera = editor_viewport.get_camera_3d() if editor_viewport else null
     return camera.global_position if camera else NO_CAMERA
+
+
+## A process material told the mask areas it reads (MaskSet) and the biome values it grows on (the grass's and the far trees' alike)
+static func _set_masks(process: RID, masks: MaskSet, values: int) -> void:
+    RenderingServer.material_set_param(process, "biome_masks", masks.textures.get_rid())
+    RenderingServer.material_set_param(process, "biome_mask_rects", masks.rects)
+    RenderingServer.material_set_param(process, "biome_mask_count", masks.count)
+    RenderingServer.material_set_param(process, "biome_values", values)
 
 
 ## The timer's work: every biome's chunks planned around the camera, the ready ones built, the far
@@ -888,7 +949,8 @@ func _far_create(scatter: Scatter, distance: float) -> void:
     draw.shader = config["far_billboard_shader"] if config["far_billboard_shader"] else BILLBOARD_PARTICLES_SHADER
     var quad: QuadMesh = QuadMesh.new()
     quad.material = draw
-    var cumulative: PackedFloat32Array = PackedFloat32Array()
+    var probabilities: PackedFloat32Array = PackedFloat32Array()
+    var mix_places: PackedFloat32Array = PackedFloat32Array()
     var scale_low: PackedVector3Array = PackedVector3Array()
     var scale_high: PackedVector3Array = PackedVector3Array()
     var quad_size: PackedVector2Array = PackedVector2Array()
@@ -896,7 +958,6 @@ func _far_create(scatter: Scatter, distance: float) -> void:
     var colors: PackedColorArray = PackedColorArray()
     var brightness: PackedFloat32Array = PackedFloat32Array()
     var lods: PackedFloat32Array = PackedFloat32Array()
-    var total: float = 0.0
     # the shaders' arrays all FAR_ENTRIES_MAX long, the last entry repeated past the entries
     for index: int in FAR_ENTRIES_MAX:
         var entry: Dictionary = scatter.entries[mini(index, scatter.entries.size() - 1)]
@@ -904,9 +965,9 @@ func _far_create(scatter: Scatter, distance: float) -> void:
         var part: Dictionary = entry["billboard_parts"][0]
         var size: Vector3 = (part["mesh"] as Mesh).get_aabb().size
         if index < scatter.entries.size():
-            total += float(entry["probability"])
             draw.set_shader_parameter("albedo_%d" % index, billboard.get_shader_parameter("albedo_texture"))
-        cumulative.append(total)
+        probabilities.append(entry["probability"])
+        mix_places.append(entry["mix_place"])
         scale_low.append(entry["scale_min"])
         scale_high.append(entry["scale_max"])
         quad_size.append(Vector2(size.x, size.y))
@@ -918,16 +979,17 @@ func _far_create(scatter: Scatter, distance: float) -> void:
         brightness.append(float(light) if light != null else 1.0)
         lods.append(entry["billboard_lod_distance"])
     var origin: Vector2 = Vector2(scatter.transform.origin.x, scatter.transform.origin.z)
-    var masked: bool = config["mask_enabled"] and scatter.mask != null
+    var painted: bool = config["mask_enabled"] and scatter.mask != null
     for parameter: Array in [["seed", config["seed"]], ["spacing", spacing], ["half_area", config["area_size"] * 0.5],
-            ["origin", origin], ["entry_count", scatter.entries.size()], ["cumulative", cumulative], ["scale_low", scale_low],
+            ["origin", origin], ["entry_count", scatter.entries.size()], ["probability", probabilities],
+            ["mix_place", mix_places], ["scale_low", scale_low],
             ["scale_high", scale_high], ["quad_size", quad_size], ["quad_lift", quad_lift], ["rows", rows], ["reach", reach],
             ["terrain_texture", config["terrain_texture"]], ["autoshader_mode", config["terrain_autoshader"]],
-            ["use_overlay", config["terrain_overlay"]], ["mask_enabled", masked], ["mask_channel", config["mask_channel"]],
+            ["use_overlay", config["terrain_overlay"]], ["mask_enabled", painted], ["mask_channel", config["mask_channel"]],
             ["mask_threshold", config["mask_threshold"]], ["mask_inverse", config["mask_inverse"]],
             ["mask_affects_density", config["mask_affects_density"]]]:
         process.set_shader_parameter(parameter[0], parameter[1])
-    if masked:
+    if painted:
         process.set_shader_parameter("mask_texture", ImageTexture.create_from_image(scatter.mask))
     for parameter: Array in [["albedo_color", colors], ["brightness", brightness], ["lod_distance", lods],
             ["chunk_origin", origin], ["chunk_size", config["chunk_size"]], ["max_distance", distance]]:
@@ -963,12 +1025,20 @@ func _far_follow(scatter: Scatter, terrain: Node3D, camera_local: Vector3) -> vo
     var process: RID = far["process"].get_rid()
     _set_terrain_maps(process, terrain)
     RenderingServer.material_set_param(process, "anchor", anchor)
+    _far_masks(scatter)
     var reach: float = far["reach"]
     var middle: Vector3 = scatter.transform * Vector3((anchor.x + 0.5) * spacing, 0.0, (anchor.y + 0.5) * spacing)
     var heights: Vector2 = terrain.data.get_height_range()
     RenderingServer.particles_set_custom_aabb(far["particles"], AABB(Vector3(middle.x - reach, heights.x, middle.z - reach),
             Vector3(reach * 2.0, heights.y - heights.x + FAR_TREE_HEIGHT_MAX, reach * 2.0)))
     RenderingServer.particles_restart(far["particles"])
+
+
+## The mask areas the far trees read: the nearest to the camera (scatter.view), told the process material - the
+## caller restarts the trees (_far_follow(), scatter_drop_area())
+func _far_masks(scatter: Scatter) -> void:
+    scatter.masks.choose(scatter.config["mask_areas"], Vector2(scatter.view.x, scatter.view.z), scatter.far["reach"])
+    _set_masks(scatter.far["process"].get_rid(), scatter.masks, scatter.config["mask_values"])
 
 
 ## The far trees let go of

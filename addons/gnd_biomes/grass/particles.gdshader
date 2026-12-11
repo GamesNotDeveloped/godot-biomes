@@ -49,13 +49,9 @@ uniform float condition_dither_range : hint_range(0.0, 1.0, 0.01) = 0.15;
 uniform float surface_slope_min : hint_range(0.0, 1.0, 0.01) = 0.87;
 uniform float distance_fade_ammount : hint_range(0.0, 1.0, 0.01) = 0.5;
 
-// The biome masks of the areas about the camera (BiomeMask): biome_masks holds one layer an area, biome_mask_rects
-// its world X/Z corner and size; biome_values is the bits of the biome values the grass grows on (Biomes.mask_values)
+// The biome masks the grass grows by (biome_mask.gdshaderinc)
 const int BIOME_MASKS_MAX = 16;
-uniform int biome_mask_count = 0;
-uniform vec4 biome_mask_rects[BIOME_MASKS_MAX];
-uniform highp sampler2DArray biome_masks : repeat_disable;
-uniform int biome_values = 0;
+#include "../biome_mask.gdshaderinc"
 
 group_uniforms private;
 uniform float max_dist = 1.;
@@ -86,19 +82,6 @@ uniform highp sampler2DArray _color_maps : repeat_disable;
 #define SKIP_PASS 0
 #define VERTEX_PASS 1
 #define FRAGMENT_PASS 2
-
-// The pixel of the biome mask holding the world X/Z [param world] (BiomeMask.sample()): R the biome, G the density,
-// B the species mix, A the height; zero where no area holds it, which is AUTO
-vec4 biome_mask_at(vec2 world) {
-	for (int i = 0; i < biome_mask_count; i++) {
-		vec2 uv = (world - biome_mask_rects[i].xy) / biome_mask_rects[i].zw;
-		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
-			ivec2 size = textureSize(biome_masks, 0).xy;
-			return texelFetch(biome_masks, ivec3(clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), i), 0);
-		}
-	}
-	return vec4(0.0);
-}
 
 // Takes in world space XZ (UV) coordinates & search depth (only applicable for background mode none)
 // Returns ivec3 with:
