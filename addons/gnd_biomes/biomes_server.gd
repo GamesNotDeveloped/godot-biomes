@@ -175,7 +175,16 @@ func trees_get_distance() -> float:
 ## view the viewport's camera is not, in a SubViewport); NO_CAMERA: the viewport's camera again, or the
 ## editor's 3D view in the editor
 func camera_set_position(position: Vector3) -> void:
+    var followed_viewport: bool = _camera_position_told == NO_CAMERA
     _camera_position_told = position
+    if not _grasses:
+        return
+    if position == NO_CAMERA:
+        if not followed_viewport:
+            get_tree().process_frame.connect(_follow_camera)
+    elif followed_viewport:
+        get_tree().process_frame.disconnect(_follow_camera)
+    _follow_camera()
 
 
 ## How far the project draws its scene [m]: a biome following it (follow_draw_distance) grows that far,
@@ -206,7 +215,7 @@ func _exit_tree() -> void:
 func grass_create() -> RID:
     var rid: RID = rid_from_int64(rid_allocate_id())
     _grasses[rid] = Grass.new()
-    if _grasses.size() == 1:
+    if _grasses.size() == 1 and _camera_position_told == NO_CAMERA:
         get_tree().process_frame.connect(_follow_camera)
     return rid
 
@@ -220,7 +229,7 @@ func grass_free(rid: RID) -> void:
     if data:
         data.maps_changed.disconnect(_on_terrain_maps_changed)
     _grasses.erase(rid)
-    if _grasses.is_empty():
+    if not _grasses and _camera_position_told == NO_CAMERA:
         get_tree().process_frame.disconnect(_follow_camera)
 
 
@@ -319,7 +328,7 @@ func _create_grid(grass: Grass) -> void:
     var grid_width: int = config["grid_width"]
     var aabb: AABB = _grass_aabb(grass)
     var fixed_fps: int = config["process_fixed_fps"]
-    # placed on their cells as the camera is followed (_follow_camera())
+    # placed on their cells around the current camera
     for _cell: int in grid_width * grid_width:
         grass.cells.append(NO_CELL)
         var particles: RID = RenderingServer.particles_create()
@@ -345,6 +354,7 @@ func _create_grid(grass: Grass) -> void:
     grass.camera_cell = NO_CELL
     grass.last_position = Vector3.INF
     _set_process_parameters(grass)
+    _place_grass(grass, _camera_position())
 
 
 ## A cell of the grass's grid over the heights of its terrain's regions there are now (an empty
@@ -367,40 +377,39 @@ func _destroy_grid(grass: Grass) -> void:
     grass.cells.clear()
 
 
-## Every frame while there is grass: the process material told the camera moved a metre (the blades
-## shaped by their distance at every process step), and the grid placed on the world's cells about the
-## camera's cell as the camera goes into another - toroidally: a grid's particles hold the cell of the
-## window that is theirs modulo the grid's width, so only the row or the column of them that left the
-## window moves into the one entering it, and is restarted (the blades grow of the world's place alone)
+## Follow the viewport camera only when the project does not supply camera positions.
 func _follow_camera() -> void:
     var camera: Vector3 = _camera_position()
-    if camera == NO_CAMERA:
-        return
     for grass: Grass in _grasses.values():
-        if grass.particles.is_empty() or grass.last_position.distance_squared_to(camera) <= 1.0:
+        _place_grass(grass, camera)
+
+
+## Tell the material when the camera moves a metre. When it enters another cell, only the cells
+## leaving the grid's window move to the incoming edge and restart.
+func _place_grass(grass: Grass, camera: Vector3) -> void:
+    if camera == NO_CAMERA or not grass.particles or grass.last_position.distance_squared_to(camera) <= 1.0:
+        return
+    grass.last_position = camera
+    var config: Dictionary = grass.config
+    RenderingServer.material_set_param(config["process_material"].get_rid(), "camera_position", camera)
+    var cell_step: float = float(config["rows"]) * float(config["instance_spacing"])
+    var camera_cell: Vector2i = Vector2i(roundi(camera.x / cell_step), roundi(camera.z / cell_step))
+    if camera_cell == grass.camera_cell:
+        return
+    grass.camera_cell = camera_cell
+    var grid_width: int = config["grid_width"]
+    var window: Vector2i = camera_cell - Vector2i.ONE * (grid_width / 2)
+    for index: int in grass.particles.size():
+        var cell: Vector2i = window + Vector2i(posmod(index % grid_width - window.x, grid_width),
+                posmod(index / grid_width - window.y, grid_width))
+        if cell == grass.cells[index]:
             continue
-        grass.last_position = camera
-        var config: Dictionary = grass.config
-        RenderingServer.material_set_param(config["process_material"].get_rid(), "camera_position", camera)
-        # a cell as wide as its particles' rows, on the blades' own spacing
-        var cell_step: float = float(config["rows"]) * float(config["instance_spacing"])
-        var camera_cell: Vector2i = Vector2i(roundi(camera.x / cell_step), roundi(camera.z / cell_step))
-        if camera_cell == grass.camera_cell:
-            continue
-        grass.camera_cell = camera_cell
-        var grid_width: int = config["grid_width"]
-        var window: Vector2i = camera_cell - Vector2i.ONE * (grid_width / 2)
-        for index: int in grass.particles.size():
-            var cell: Vector2i = window + Vector2i(posmod(index % grid_width - window.x, grid_width),
-                    posmod(index / grid_width - window.y, grid_width))
-            if cell == grass.cells[index]:
-                continue
-            grass.cells[index] = cell
-            var placed: Transform3D = Transform3D(Basis.IDENTITY,
-                    Vector3(float(cell.x) * cell_step, 0.0, float(cell.y) * cell_step))
-            RenderingServer.instance_set_transform(grass.instances[index], placed)
-            RenderingServer.particles_set_emission_transform(grass.particles[index], placed)
-            RenderingServer.particles_restart(grass.particles[index])
+        grass.cells[index] = cell
+        var placed: Transform3D = Transform3D(Basis.IDENTITY,
+                Vector3(float(cell.x) * cell_step, 0.0, float(cell.y) * cell_step))
+        RenderingServer.instance_set_transform(grass.instances[index], placed)
+        RenderingServer.particles_set_emission_transform(grass.particles[index], placed)
+        RenderingServer.particles_restart(grass.particles[index])
 
 
 ## The process material told the terrain's maps and the grid's layout (Terrain3D's particle example)
