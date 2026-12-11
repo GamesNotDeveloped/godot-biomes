@@ -11,6 +11,7 @@ the game alike.
 * `BiomesServer` (an autoload) grows them in chunks around the camera on worker threads, drawn as
   `RenderingServer` MultiMeshes - no nodes per instance
 * LODs of a model: the model, a simplified mid model, a billboard; far billboards placed by the GPU
+* billboards cast no shadow by default (`billboard_shadow_casting`); the models cast as `shadow_casting` says
 * density LOD, shadow meshes, chunk colliders
 * `BiomesGrass` node - grass or grain as GPU particles following the camera, on the textures of its
   terrain

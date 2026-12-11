@@ -171,6 +171,13 @@ var _terrain_edit_timer: Timer
         far_billboard_shader = value
         _queue_configure()
 
+## the billboards cast shadows as this says, none by default (the models' shadow_casting is On) - a
+## billboard is a flat quad, its shadow is a silhouette the models' shadows do not show
+@export_enum("Off:0", "On:1", "Double-Sided:2", "Shadows Only:3") var billboard_shadow_casting: int = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+    set(value):
+        billboard_shadow_casting = clampi(value, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY)
+        _queue_configure()
+
 @export_group("Collision")
 @export_range(0.1, 1024.0, 0.1, "or_greater") var chunk_size: float = 16.0:
     set(value):
@@ -294,6 +301,7 @@ func get_config() -> Dictionary:
         "shadow_casting": shadow_casting,
         "billboard_shader": billboard_shader,
         "far_billboard_shader": far_billboard_shader,
+        "billboard_shadow_casting": billboard_shadow_casting,
         "density_lod_enabled": density_lod_enabled,
         "density_lod_start_distance": density_lod_start_distance,
         "density_lod_end_distance": density_lod_end_distance,

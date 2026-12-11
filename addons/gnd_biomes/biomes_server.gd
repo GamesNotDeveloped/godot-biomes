@@ -80,8 +80,9 @@ const MASK_VALUE_BITS: int = 31
 
 enum MaskChannel { RED, GREEN, BLUE, ALPHA, LUMINANCE }
 ## A model part's shadow: as the biome's shadow_casting says, none (its entry's shadow_scene casts
-## it), or only the shadow (the shadow_scene's parts - hidden when the quality casts none)
-enum PartShadow { CAST, NONE, ONLY }
+## it), or only the shadow (the shadow_scene's parts - hidden when the quality casts none); a billboard
+## part's as the biome's billboard_shadow_casting says (none by default)
+enum PartShadow { CAST, NONE, ONLY, BILLBOARD }
 ## What grows where the terrain's autoshader is on - nothing, as on the texture painted there, or
 ## as on the texture the autoshader shows by the slope
 enum TerrainAutoshader { NOTHING, BASE_TEXTURE, AUTOSHADER_TEXTURE }
@@ -1005,7 +1006,7 @@ func _far_create(scatter: Scatter, distance: float) -> void:
     RenderingServer.particles_set_draw_pass_mesh(particles, 0, quad.get_rid())
     RenderingServer.particles_set_emitting(particles, true)
     var instance: RID = RenderingServer.instance_create2(particles, scatter.scenario)
-    RenderingServer.instance_geometry_set_cast_shadows_setting(instance, _shadows(scatter))
+    RenderingServer.instance_geometry_set_cast_shadows_setting(instance, _shadows(scatter, scatter.config["billboard_shadow_casting"]))
     scatter.far = {"particles": particles, "instance": instance, "process": process, "draw": draw, "quad": quad,
             "spacing": spacing, "reach": reach, "distance": distance, "anchor": Vector2i.MAX}
 
@@ -1125,7 +1126,7 @@ func _grow_chunk(scatter: Scatter, coords: Vector2i, generation: int, job: Dicti
         var shadows: Array = entry["shadow_parts"]
         var model_shadow: PartShadow = PartShadow.NONE if shadows else PartShadow.CAST
         for group: Array in [[entry["main_parts"], 0.0, mid, model_shadow], [entry["mid_parts"], mid, near_end, model_shadow],
-                [shadows, 0.0, near_end, PartShadow.ONLY], [[] if job["far"] else entry["billboard_parts"], lod if lod > 0.0 else 0.0, 0.0, PartShadow.CAST]]:
+                [shadows, 0.0, near_end, PartShadow.ONLY], [[] if job["far"] else entry["billboard_parts"], lod if lod > 0.0 else 0.0, 0.0, PartShadow.BILLBOARD]]:
             for part: Dictionary in group[0]:
                 if part["mesh"]:
                     parts.append([part["mesh"], _part_buffer(transforms, part["transform"], center), transforms.size(),
@@ -1284,7 +1285,7 @@ func _build_chunk(scatter: Scatter, coords: Vector2i, points: Array) -> void:
         _add_multimeshes(scatter, chunk, chunk_transform, entry["mid_parts"], transforms, center, mid, near_end, model_shadow)
         _add_multimeshes(scatter, chunk, chunk_transform, shadows, transforms, center, 0.0, near_end, PartShadow.ONLY)
         _add_multimeshes(scatter, chunk, chunk_transform, entry["billboard_parts"], transforms, center,
-                lod if lod > 0.0 else 0.0, 0.0, PartShadow.CAST)
+                lod if lod > 0.0 else 0.0, 0.0, PartShadow.BILLBOARD)
         chunk["count"] += transforms.size()
     _apply_chunk(scatter, chunk)
     scatter.chunks[coords] = chunk
@@ -1363,9 +1364,9 @@ func _add_multimesh(scatter: Scatter, chunk: Dictionary, chunk_transform: Transf
     chunk["ranges"].append(Vector2(range_begin, range_end))
 
 
-## The biome's shadows as the quality lets it cast them
-func _shadows(scatter: Scatter) -> RenderingServer.ShadowCastingSetting:
-    return scatter.config["shadow_casting"] as RenderingServer.ShadowCastingSetting if scatter.high_quality \
+## A shadow casting [param setting] of the biome (shadow_casting, billboard_shadow_casting) as the quality lets it cast it
+func _shadows(scatter: Scatter, setting: int) -> RenderingServer.ShadowCastingSetting:
+    return setting as RenderingServer.ShadowCastingSetting if scatter.high_quality \
             else RenderingServer.SHADOW_CASTING_SETTING_OFF
 
 
@@ -1376,7 +1377,8 @@ func _shadows(scatter: Scatter) -> RenderingServer.ShadowCastingSetting:
 ## hides the GPU's billboards there. The one operation on a chunk's instances: _make_chunk(), _build_chunk(),
 ## _apply_shadows()
 func _apply_chunk(scatter: Scatter, chunk: Dictionary) -> void:
-    var casting: RenderingServer.ShadowCastingSetting = _shadows(scatter)
+    var casting: RenderingServer.ShadowCastingSetting = _shadows(scatter, scatter.config["shadow_casting"])
+    var billboards: RenderingServer.ShadowCastingSetting = _shadows(scatter, scatter.config["billboard_shadow_casting"])
     var from_view: float = INF
     if scatter.far and scatter.view.is_finite():
         var middle: Vector3 = scatter.transform * (chunk["center"] as Vector3)
@@ -1389,6 +1391,8 @@ func _apply_chunk(scatter: Scatter, chunk: Dictionary) -> void:
                 RenderingServer.instance_geometry_set_cast_shadows_setting(instance, casting)
             PartShadow.NONE:
                 RenderingServer.instance_geometry_set_cast_shadows_setting(instance, RenderingServer.SHADOW_CASTING_SETTING_OFF)
+            PartShadow.BILLBOARD:
+                RenderingServer.instance_geometry_set_cast_shadows_setting(instance, billboards)
             PartShadow.ONLY:
                 RenderingServer.instance_geometry_set_cast_shadows_setting(instance, RenderingServer.SHADOW_CASTING_SETTING_SHADOWS_ONLY)
                 visible = visible and not casting == RenderingServer.SHADOW_CASTING_SETTING_OFF
@@ -1404,7 +1408,8 @@ func _apply_shadows(scatter: Scatter) -> void:
         _apply_chunk(scatter, chunk)
     if scatter.far:
         RenderingServer.instance_set_visible(scatter.far["instance"], scatter.visible)
-        RenderingServer.instance_geometry_set_cast_shadows_setting(scatter.far["instance"], _shadows(scatter))
+        RenderingServer.instance_geometry_set_cast_shadows_setting(scatter.far["instance"],
+                _shadows(scatter, scatter.config["billboard_shadow_casting"]))
 
 
 ## The density LOD: a chunk draws a share of its instances by its distance from the camera
