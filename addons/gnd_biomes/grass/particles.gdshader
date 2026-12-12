@@ -119,6 +119,16 @@ float random(vec2 v) {
 	return fract(1e4 * sin(fma(17.0, v.x, v.y * 0.1)) * (0.1 + abs(sin(fma(v.y, 13.0, v.x)))));
 }
 
+// The ground's normal under a blade, packed into one float of its CUSTOM (g): its x and z each GROUND_NORMAL_STEPS
+// steps of [-1, 1], x times GROUND_NORMAL_BASE plus z - an integer under 2^24, exact in a float; y the rest of the unit
+// length (the ground faces up). A blade's shader unpacks it (INSTANCE_CUSTOM.g) to light the blade as its ground
+const float GROUND_NORMAL_STEPS = 4095.0;
+const float GROUND_NORMAL_BASE = 4096.0;
+float ground_normal_packed(vec3 normal) {
+	vec2 steps = round((normal.xz * 0.5 + 0.5) * GROUND_NORMAL_STEPS);
+	return steps.x * GROUND_NORMAL_BASE + steps.y;
+}
+
 mat3 rotation_matrix(vec3 axis, float angle) {
 	float c = cos(angle);
 	float s = sin(angle);
@@ -363,15 +373,17 @@ void start() {
 	vec3 unit_orientation = normalize(orientation);
 	USERDATA2 = vec4(unit_orientation.x, unit_orientation.z, scale.x, scale.z);
 
-	// Save Fixed 2 Random values for Reg/Green color randomness
-	CUSTOM.rg = r.rg;
+	// A fixed random value (r), and the ground's normal (g, ground_normal_packed()) - a blade's shader reads them as
+	// INSTANCE_CUSTOM; b is the wind's, a the height's (shape_by_distance())
+	CUSTOM.r = r.r;
+	CUSTOM.g = ground_normal_packed(w_normal);
 	shape_by_distance(TRANSFORM, CUSTOM, USERDATA1, USERDATA2, INDEX);
 }
 
 void process() {
 	shape_by_distance(TRANSFORM, CUSTOM, USERDATA1, USERDATA2, INDEX);
 	// Extract world space UV from Transform Matrix
-	vec2 uv = (TRANSFORM[3].xz + CUSTOM.rg * wind_dithering) * noise_scale;
+	vec2 uv = (TRANSFORM[3].xz + vec2(CUSTOM.r, random(vec2(CUSTOM.r))) * wind_dithering) * noise_scale;
 	// Scaled wind noise, updated per instance, at process FPS. Passed to Vertex()
 	CUSTOM[2] = textureLod(main_noise, uv + TIME * wind_speed * normalize(wind_direction), 0.0).r * wind_strength;
 }
