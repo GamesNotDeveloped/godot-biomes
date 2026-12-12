@@ -1695,6 +1695,23 @@ func _resolve_entries(entries: Array, billboard_shader: Shader) -> Array[Diction
         var billboard_parts: Array[Dictionary] = _mesh_parts(entry.billboard_scene, entry.billboard_mesh, billboard_shader, billboard_cache)
         var shadow_parts: Array[Dictionary] = _mesh_parts(entry.shadow_scene, null, null, billboard_cache)
         var mid_parts: Array[Dictionary] = _mesh_parts(entry.mid_scene, null, null, billboard_cache)
+        # its models' albedo (mesh_albedo): their meshes copied for the entry, each of their materials copied once (the
+        # near and the mid models share the copy of a material), the billboards' untouched
+        var tints: Dictionary[Material, Material] = {}
+        for part: Dictionary in main_parts + mid_parts:
+            var tinted: Mesh = (part["mesh"] as Mesh).duplicate()
+            for surface: int in tinted.get_surface_count():
+                var material: Material = tinted.surface_get_material(surface)
+                if not tints.has(material):
+                    tints[material] = material.duplicate() if material is ShaderMaterial or material is BaseMaterial3D \
+                            else material
+                    if material is ShaderMaterial:
+                        (tints[material] as ShaderMaterial).set_shader_parameter("albedo_tint", entry.mesh_albedo)
+                    elif material is BaseMaterial3D:
+                        (tints[material] as BaseMaterial3D).albedo_color = (material as BaseMaterial3D).albedo_color \
+                                * entry.mesh_albedo
+                tinted.surface_set_material(surface, tints[material])
+            part["mesh"] = tinted
         entry.billboard_materials.clear()
         for part: Dictionary in billboard_parts:
             var part_mesh: Mesh = part["mesh"]

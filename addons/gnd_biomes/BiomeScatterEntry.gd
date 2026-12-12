@@ -59,6 +59,14 @@ func _emit_if_changed(current_value: Variant, next_value: Variant) -> Variant:
 		for material in billboard_materials:
 			material.set_shader_parameter("brightness", billboard_brightness)
 
+## the colour this entry's models' albedo is multiplied by - its near and mid models, not its billboards (their
+## brightness is billboard_brightness): each of their materials copied for the entry, a ShaderMaterial given it as its
+## shader's albedo_tint parameter (a shader that has none ignores it), a BaseMaterial3D its albedo_color multiplied.
+## White leaves them as they are
+@export var mesh_albedo: Color = Color.WHITE:
+	set(value):
+		mesh_albedo = _emit_if_changed(mesh_albedo, value)
+
 ## the ambient light the billboard is baked in (BiomesBaker.billboard_image()): the lower, the more the crown's own
 ## shadow shows in it. A bake's parameter: the billboards are baked again to show it
 @export_range(0.0, 2.0, 0.01) var billboard_ambient: float = 0.3
