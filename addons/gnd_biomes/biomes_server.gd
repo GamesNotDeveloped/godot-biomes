@@ -256,6 +256,9 @@ var _trees_distance: float = 0.0
 var _camera_position_told: Vector3 = NO_CAMERA
 ## How far the project draws its scene [m] (draw_distance_set()); 0 while it tells none
 var _draw_distance: float = 0.0
+## How far the project's sun casts shadows [m] (shadow_distance_set()): the far trees cast theirs that far; INF: as
+## far as they are drawn
+var _shadow_distance: float = INF
 ## The chunks the worker threads have done, to be made: [scatter, coords, generation] - made a
 ## frame's CHUNK_MAKE_BUDGET_USEC at a time while there are any (_make_done_chunks())
 var _done: Array[Array] = []
@@ -297,6 +300,13 @@ func camera_set_position(position: Vector3) -> void:
 ## up to its cap; 0: none told, such a biome grows to its cap
 func draw_distance_set(distance: float) -> void:
     _draw_distance = distance
+
+
+## How far the project's sun casts shadows [m]: the far trees' shadow is cast by a grid of its own that far (a grid
+## over the whole draw distance cast it where no shadow is drawn, at the cost of every tree in every shadow pass);
+## INF: the far trees' own grid casts it
+func shadow_distance_set(distance: float) -> void:
+    _shadow_distance = distance
 
 
 func _ready() -> void:
@@ -387,8 +397,9 @@ func _on_terrain_maps_changed() -> void:
     for scatter: Scatter in _scatters.values():
         if not scatter.far.is_empty():
             var terrain: Node3D = instance_from_id(scatter.terrain_id) as Node3D
-            _set_terrain_maps(scatter.far["process"].get_rid(), terrain)
-            RenderingServer.particles_restart(scatter.far["particles"])
+            for grid: Dictionary in scatter.far["grids"]:
+                _set_terrain_maps(grid["process"].get_rid(), terrain)
+                RenderingServer.particles_restart(grid["particles"])
         scatter.terrain_stamp += 1
         for coords: Vector2i in scatter.chunks.keys():
             if scatter.chunks[coords]["missing"]:
@@ -633,7 +644,8 @@ func scatter_set_scenario(rid: RID, scenario: RID, space: RID) -> void:
         for instance: RID in chunk["instances"]:
             RenderingServer.instance_set_scenario(instance, scenario)
     if not scatter.far.is_empty():
-        RenderingServer.instance_set_scenario(scatter.far["instance"], scenario)
+        for grid: Dictionary in scatter.far["grids"]:
+            RenderingServer.instance_set_scenario(grid["instance"], scenario)
 
 
 ## The biome drawn or hidden, as its node is visible: hidden, its chunks are not drawn and no chunk
@@ -705,7 +717,8 @@ func scatter_drop_area(rid: RID, area: AABB) -> void:
         for z in range(floori(minf(start.z, end.z) / size), floori(maxf(start.z, end.z) / size) + 1):
             _drop_chunk(scatter, Vector2i(x, z))
     if not scatter.far.is_empty():
-        RenderingServer.particles_restart(scatter.far["particles"])
+        for grid: Dictionary in scatter.far["grids"]:
+            RenderingServer.particles_restart(grid["particles"])
 
 
 ## How many instances the biome draws now (its chunks built), and how many chunks
@@ -809,7 +822,8 @@ func _stream_scatter(scatter: Scatter, camera_position: Vector3) -> void:
     var terrain: Node3D = instance_from_id(scatter.terrain_id) as Node3D if scatter.terrain_id else null
     # the far trees on the GPU when they can be, made again as their distance changes
     var far_possible: bool = _far_possible(scatter, terrain)
-    if not far_possible == not scatter.far.is_empty() or (scatter.far and not scatter.far["distance"] == distance):
+    if not far_possible == not scatter.far.is_empty() or (scatter.far and not scatter.far["distance"] == distance) \
+            or (scatter.far and not scatter.far["shadow_distance"] == _shadow_distance):
         _clear(scatter)
         if far_possible:
             _far_create(scatter, distance)
@@ -1017,7 +1031,6 @@ func _far_create(scatter: Scatter, distance: float) -> void:
     var config: Dictionary = scatter.config
     var spacing: float = _spacing(config)
     var reach: float = distance + FAR_ANCHOR_STEP
-    var rows: int = 2 * ceili(reach / spacing) + 1
     var process: ShaderMaterial = ShaderMaterial.new()
     process.shader = BILLBOARDS_SHADER
     var draw: ShaderMaterial = ShaderMaterial.new()
@@ -1056,7 +1069,7 @@ func _far_create(scatter: Scatter, distance: float) -> void:
     for parameter: Array in [["seed", config["seed"]], ["spacing", spacing], ["half_area", config["area_size"] * 0.5],
             ["origin", origin], ["entry_count", scatter.entries.size()], ["probability", probabilities],
             ["scale_low", scale_low],
-            ["scale_high", scale_high], ["quad_size", quad_size], ["quad_lift", quad_lift], ["rows", rows], ["reach", reach],
+            ["scale_high", scale_high], ["quad_size", quad_size], ["quad_lift", quad_lift],
             ["terrain_texture", config["terrain_texture"]], ["autoshader_mode", config["terrain_autoshader"]],
             ["use_overlay", config["terrain_overlay"]], ["mask_enabled", painted], ["mask_channel", config["mask_channel"]],
             ["mask_threshold", config["mask_threshold"]], ["mask_inverse", config["mask_inverse"]],
@@ -1067,6 +1080,22 @@ func _far_create(scatter: Scatter, distance: float) -> void:
     for parameter: Array in [["albedo_color", colors], ["brightness", brightness], ["lod_distance", lods],
             ["chunk_origin", origin], ["chunk_size", config["chunk_size"]], ["max_distance", distance]]:
         draw.set_shader_parameter(parameter[0], parameter[1])
+    # the trees drawn; within a shadow distance nearer than the draw distance, their shadow cast by a grid of its own
+    # that far (_apply_shadows())
+    var grids: Array[Dictionary] = [_far_grid(scatter, process, reach, spacing, quad)]
+    if _shadow_distance < distance:
+        grids.append(_far_grid(scatter, process.duplicate() as ShaderMaterial, _shadow_distance + FAR_ANCHOR_STEP,
+                spacing, quad))
+    scatter.far = {"grids": grids, "draw": draw, "quad": quad, "spacing": spacing, "reach": reach, "distance": distance,
+            "shadow_distance": _shadow_distance, "anchor": Vector2i.MAX}
+
+
+## A grid of the far trees within [param reach] of its anchor cell, a particle a cell of [param spacing], of its own
+## [param process] material (its rows and reach) and the draw pass's [param quad]: {particles, instance, process, reach}
+func _far_grid(scatter: Scatter, process: ShaderMaterial, reach: float, spacing: float, quad: QuadMesh) -> Dictionary:
+    var rows: int = 2 * ceili(reach / spacing) + 1
+    process.set_shader_parameter("rows", rows)
+    process.set_shader_parameter("reach", reach)
     var particles: RID = RenderingServer.particles_create()
     RenderingServer.particles_set_mode(particles, RenderingServer.PARTICLES_MODE_3D)
     RenderingServer.particles_set_amount(particles, rows * rows)
@@ -1077,10 +1106,8 @@ func _far_create(scatter: Scatter, distance: float) -> void:
     RenderingServer.particles_set_draw_passes(particles, 1)
     RenderingServer.particles_set_draw_pass_mesh(particles, 0, quad.get_rid())
     RenderingServer.particles_set_emitting(particles, true)
-    var instance: RID = RenderingServer.instance_create2(particles, scatter.scenario)
-    RenderingServer.instance_geometry_set_cast_shadows_setting(instance, _shadows(scatter, scatter.config["billboard_shadow_casting"]))
-    scatter.far = {"particles": particles, "instance": instance, "process": process, "draw": draw, "quad": quad,
-            "spacing": spacing, "reach": reach, "distance": distance, "anchor": Vector2i.MAX}
+    return {"particles": particles, "instance": RenderingServer.instance_create2(particles, scatter.scenario),
+            "process": process, "reach": reach}
 
 
 ## The far trees after the camera: the draw pass told where it is (as the CPU decided what is drawn
@@ -1095,31 +1122,35 @@ func _far_follow(scatter: Scatter, terrain: Node3D, camera_local: Vector3) -> vo
     if anchor == far["anchor"]:
         return
     far["anchor"] = anchor
-    var process: RID = far["process"].get_rid()
-    _set_terrain_maps(process, terrain)
-    RenderingServer.material_set_param(process, "anchor", anchor)
+    for grid: Dictionary in far["grids"]:
+        var process: RID = grid["process"].get_rid()
+        _set_terrain_maps(process, terrain)
+        RenderingServer.material_set_param(process, "anchor", anchor)
     _far_masks(scatter)
-    var reach: float = far["reach"]
     var middle: Vector3 = scatter.transform * Vector3((anchor.x + 0.5) * spacing, 0.0, (anchor.y + 0.5) * spacing)
     var heights: Vector2 = terrain.data.get_height_range()
-    RenderingServer.particles_set_custom_aabb(far["particles"], AABB(Vector3(middle.x - reach, heights.x, middle.z - reach),
-            Vector3(reach * 2.0, heights.y - heights.x + FAR_TREE_HEIGHT_MAX, reach * 2.0)))
-    RenderingServer.particles_restart(far["particles"])
+    for grid: Dictionary in far["grids"]:
+        var reach: float = grid["reach"]
+        RenderingServer.particles_set_custom_aabb(grid["particles"], AABB(Vector3(middle.x - reach, heights.x,
+                middle.z - reach), Vector3(reach * 2.0, heights.y - heights.x + FAR_TREE_HEIGHT_MAX, reach * 2.0)))
+        RenderingServer.particles_restart(grid["particles"])
 
 
 ## The mask areas the far trees read: the nearest to the camera (scatter.view), told the process material - the
 ## caller restarts the trees (_far_follow(), scatter_drop_area())
 func _far_masks(scatter: Scatter) -> void:
     scatter.masks.choose(scatter.config["mask_areas"], Vector2(scatter.view.x, scatter.view.z), scatter.far["reach"])
-    _set_masks(scatter.far["process"].get_rid(), scatter.masks, scatter.config)
+    for grid: Dictionary in scatter.far["grids"]:
+        _set_masks(grid["process"].get_rid(), scatter.masks, scatter.config)
 
 
 ## The far trees let go of
 func _far_free(scatter: Scatter) -> void:
     if scatter.far.is_empty():
         return
-    RenderingServer.free_rid(scatter.far["instance"])
-    RenderingServer.free_rid(scatter.far["particles"])
+    for grid: Dictionary in scatter.far["grids"]:
+        RenderingServer.free_rid(grid["instance"])
+        RenderingServer.free_rid(grid["particles"])
     scatter.far = {}
     scatter.view = Vector3.INF
 
@@ -1478,9 +1509,17 @@ func _apply_shadows(scatter: Scatter) -> void:
     for chunk: Dictionary in scatter.chunks.values():
         _apply_chunk(scatter, chunk)
     if scatter.far:
-        RenderingServer.instance_set_visible(scatter.far["instance"], scatter.visible)
-        RenderingServer.instance_geometry_set_cast_shadows_setting(scatter.far["instance"],
-                _shadows(scatter, scatter.config["billboard_shadow_casting"]))
+        # the drawn grid casts the shadow itself, or none and the shadow's grid casts it alone
+        var shadows: RenderingServer.ShadowCastingSetting = _shadows(scatter, scatter.config["billboard_shadow_casting"])
+        var drawn: Dictionary = scatter.far["grids"][0]
+        RenderingServer.instance_set_visible(drawn["instance"], scatter.visible)
+        RenderingServer.instance_geometry_set_cast_shadows_setting(drawn["instance"],
+                shadows if scatter.far["grids"].size() == 1 else RenderingServer.SHADOW_CASTING_SETTING_OFF)
+        for grid: Dictionary in scatter.far["grids"].slice(1):
+            RenderingServer.instance_set_visible(grid["instance"],
+                    scatter.visible and not shadows == RenderingServer.SHADOW_CASTING_SETTING_OFF)
+            RenderingServer.instance_geometry_set_cast_shadows_setting(grid["instance"],
+                    RenderingServer.SHADOW_CASTING_SETTING_SHADOWS_ONLY)
 
 
 ## The density LOD: a chunk draws a share of its instances by its distance from the camera
