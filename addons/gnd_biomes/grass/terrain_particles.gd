@@ -245,6 +245,12 @@ func regrow_area(area: AABB) -> void:
 		BiomesServer.grass_regrow_area(_rid, area)
 
 
+## The mask areas its shaders read now, and its levels of the density (BiomesServer.grass_get_statistics()); {} while it
+## is not in the tree
+func get_statistics() -> Dictionary:
+	return BiomesServer.grass_get_statistics(_rid) if _rid.is_valid() else {}
+
+
 ## The mask areas as BiomeMask reads them (a copy of the list: the worker threads read it)
 func _mask_areas_list() -> Array[Dictionary]:
 	var areas: Array[Dictionary] = []

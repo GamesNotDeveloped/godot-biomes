@@ -424,6 +424,12 @@ func grass_set_mask_areas(rid: RID, areas: Array[Dictionary]) -> void:
         _set_process_parameters(grass)
 
 
+## The mask areas the grass's shaders read now (its texture array's layers), and its levels of the density
+func grass_get_statistics(rid: RID) -> Dictionary:
+    var grass: Grass = _grasses.get(rid)
+    return {"masks": grass.masks.count, "levels": grass.levels.size()}
+
+
 ## The blades under [param area] (global, X/Z) grow again (BiomesGrass.regrow_area()): the cells of the grid whose square
 ## the area meets restart - the process shader places a cell's blades at its restart only
 func grass_regrow_area(rid: RID, area: AABB) -> void:
@@ -443,11 +449,15 @@ func grass_regrow_area(rid: RID, area: AABB) -> void:
                 RenderingServer.particles_restart(level.particles[index])
 
 
+## How far from the camera the mask areas of a grass of [param config] (BiomesGrass.get_config()) are read [m]: its grid's
+## reach. Whoever gives the areas needs none farther (grass_set_mask_areas())
+static func grass_get_mask_reach(config: Dictionary) -> float:
+    return float(config["rows"]) * float(config["instance_spacing"]) * float(config["grid_width"])
+
+
 ## The mask areas the blades' shader reads: the nearest to the camera, within the grid's reach
 func _grass_masks(grass: Grass, camera: Vector3) -> void:
-    var config: Dictionary = grass.config
-    var reach: float = float(config["rows"]) * float(config["instance_spacing"]) * float(config["grid_width"])
-    grass.masks.choose(config["mask_areas"], Vector2(camera.x, camera.z), reach)
+    grass.masks.choose(grass.config["mask_areas"], Vector2(camera.x, camera.z), grass_get_mask_reach(grass.config))
 
 
 ## The grass's levels made (GrassLevel): of config's thinning_rings - a ring n cells from the camera's cell, the
@@ -727,7 +737,8 @@ func scatter_get_statistics(rid: RID) -> Dictionary:
     var count: int = 0
     for chunk: Dictionary in scatter.chunks.values():
         count += chunk["count"]
-    return {"chunks": scatter.chunks.size(), "instances": count, "pending": scatter.tasks.size()}
+    return {"chunks": scatter.chunks.size(), "instances": count, "pending": scatter.tasks.size(),
+            "masks": scatter.masks.count}
 
 
 ## Every chunk goes and grows again as the camera needs it
@@ -799,6 +810,13 @@ func _stream() -> void:
     if not trees == _trees_distance:
         _trees_distance = trees
         trees_distance_changed.emit(trees)
+
+
+## How far from the camera the mask areas of a scatter biome of [param config] (Biomes.get_config()) are read [m]: its
+## chunks' distance (_generation_distance()), and its far trees' a step farther. Whoever gives the areas needs none farther
+## (scatter_set_mask_areas())
+func scatter_get_mask_reach(config: Dictionary) -> float:
+    return _generation_distance(config) + FAR_ANCHOR_STEP
 
 
 ## How far the biome's chunks grow from the camera [m]: following the draw distance told

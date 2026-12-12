@@ -418,7 +418,8 @@ func _on_terrain_edit_settled() -> void:
     regrow_area(_terrain_edited_area)
 
 
-## How many instances the biome draws now, and its chunks (BiomesServer.scatter_get_statistics()); {} while it is not in the tree
+## How many instances the biome draws now, its chunks and the mask areas its shaders read (BiomesServer.scatter_get_statistics());
+## {} while it is not in the tree
 func get_statistics() -> Dictionary:
     return BiomesServer.scatter_get_statistics(_rid) if _rid.is_valid() else {}
 
