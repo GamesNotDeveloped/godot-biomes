@@ -275,7 +275,8 @@ func is_high_quality() -> bool:
     return _high_quality
 
 
-## How far the scatters grow [m], the farthest of them: where the trees end; 0 while none grows
+## How far the scatters grow [m], the farthest of them: where the trees end, a hidden scatter's too - hiding
+## trees does not move where they end; 0 while none streams
 func trees_get_distance() -> float:
     return _trees_distance
 
@@ -659,7 +660,7 @@ func scatter_set_scenario(rid: RID, scenario: RID, space: RID) -> void:
 
 
 ## The biome drawn or hidden, as its node is visible: hidden, its chunks are not drawn and no chunk
-## grows (_stream())
+## grows (_stream()); its trees' reach is still told (trees_get_distance())
 func scatter_set_visible(rid: RID, visible: bool) -> void:
     var scatter: Scatter = _scatters.get(rid)
     scatter.visible = visible
@@ -799,14 +800,16 @@ func _stream() -> void:
         return
     var trees: float = 0.0
     for scatter: Scatter in _scatters.values():
-        if scatter.entries.is_empty() or not scatter.config.get("streaming_enabled", true) or not scatter.scenario.is_valid() \
-                or not scatter.visible:
+        if scatter.entries.is_empty() or not scatter.config.get("streaming_enabled", true) or not scatter.scenario.is_valid():
+            continue
+        # hidden, its trees end where they do shown: what is drawn past them (a far canopy) is not drawn up to the camera
+        trees = maxf(trees, _generation_distance(scatter.config))
+        if not scatter.visible:
             continue
         if not scatter.high_quality == _high_quality:
             scatter.high_quality = _high_quality
             _apply_shadows(scatter)
         _stream_scatter(scatter, camera)
-        trees = maxf(trees, _generation_distance(scatter.config))
     if not trees == _trees_distance:
         _trees_distance = trees
         trees_distance_changed.emit(trees)
