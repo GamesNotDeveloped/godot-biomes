@@ -1091,7 +1091,7 @@ func _far_create(scatter: Scatter, distance: float) -> void:
             ["terrain_texture", config["terrain_texture"]], ["autoshader_mode", config["terrain_autoshader"]],
             ["use_overlay", config["terrain_overlay"]], ["mask_enabled", painted], ["mask_channel", config["mask_channel"]],
             ["mask_threshold", config["mask_threshold"]], ["mask_inverse", config["mask_inverse"]],
-            ["mask_affects_density", config["mask_affects_density"]]]:
+            ["mask_affects_density", config["mask_affects_density"]], ["thinning", config["far_thinning"]]]:
         process.set_shader_parameter(parameter[0], parameter[1])
     if painted:
         process.set_shader_parameter("mask_texture", ImageTexture.create_from_image(scatter.mask))

@@ -69,6 +69,13 @@ var _terrain_edit_timer: Timer
     set(value):
         max_generation_distance_cap = value
         _queue_configure()
+## The far trees (their billboards) thin out beyond this distance from the camera, fewer the farther -
+## (far_thinning / distance)^2 of them kept: fewer billboards drawn. Beyond the entries' billboard_lod_distance, where
+## the models end; 0: none
+@export_range(0.0, 5000.0, 1.0, "or_greater") var far_thinning: float = 0.0:
+    set(value):
+        far_thinning = maxf(value, 0.0)
+        _queue_configure()
 
 ## a Terrain3D whose heights the instances stand on (terrain.data.get_height);
 ## a point with no terrain under it is left out. Without it the physics ray finds the surface.
@@ -291,6 +298,7 @@ func get_config() -> Dictionary:
         "max_generation_distance": max_generation_distance,
         "follow_draw_distance": follow_draw_distance,
         "max_generation_distance_cap": max_generation_distance_cap,
+        "far_thinning": far_thinning,
         "terrain_texture": terrain_texture,
         "terrain_autoshader": terrain_autoshader,
         "terrain_overlay": terrain_overlay,

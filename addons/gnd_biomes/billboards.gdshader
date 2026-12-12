@@ -33,6 +33,8 @@ uniform float quad_lift[ENTRIES_MAX];
 uniform int rows = 1;
 uniform ivec2 anchor = ivec2(0);
 uniform float reach = 1000.0;
+// beyond it from the anchor the trees thin out, (thinning / distance)^2 of them kept (Biomes.far_thinning); 0: none
+uniform float thinning = 0.0;
 
 group_uniforms mask;
 // the layer's own mask over its area, as Biomes.mask_texture: where no mask area decides
@@ -73,7 +75,8 @@ uniform highp sampler2DArray _height_maps : repeat_disable;
 uniform highp sampler2DArray _control_maps : repeat_disable;
 
 // BiomesServer._hash01(): the CPU's hash of a cell, its 32 bits. The salts of the CPU's points: 11 and 17 the
-// cell's jitter, 7 the density, 41 the entry, 23, 29 and 31 the scale, 53 the priority (CPU only)
+// cell's jitter, 7 the density, 41 the entry, 23, 29 and 31 the scale, 53 the priority (CPU only); 59 the far trees'
+// thinning (here only)
 float hash01(int a, int b, int c, uint salt) {
 	uint value = uint(a) ^ (uint(b) * 374761393u) ^ (uint(c) * 668265263u) ^ (salt * 2246822519u);
 	value = value ^ (value >> 13u);
@@ -149,8 +152,12 @@ float mask_density(const vec2 local) {
 bool place(const uint index, out mat4 transform, out int entry) {
 	ivec2 cell = anchor + ivec2(int(index % uint(rows)), int(index / uint(rows))) - ivec2(rows / 2);
 	vec2 local = (vec2(cell) + vec2(hash01(seed, cell.x, cell.y, 11u), hash01(seed, cell.x, cell.y, 17u))) * spacing;
-	if (abs(local.x) > half_area.x || abs(local.y) > half_area.y
-			|| distance(local, (vec2(anchor) + 0.5) * spacing) > reach) {
+	float from_anchor = distance(local, (vec2(anchor) + 0.5) * spacing);
+	if (abs(local.x) > half_area.x || abs(local.y) > half_area.y || from_anchor > reach) {
+		return false;
+	}
+	// fewer the farther: each tree kept while its own hash is under the share kept at its distance
+	if (thinning > 0.0 && hash01(seed, cell.x, cell.y, 59u) > pow(thinning / max(from_anchor, thinning), 2.0)) {
 		return false;
 	}
 	vec2 world = local + origin;
