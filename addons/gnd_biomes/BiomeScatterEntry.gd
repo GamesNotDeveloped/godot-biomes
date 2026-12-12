@@ -59,6 +59,10 @@ func _emit_if_changed(current_value: Variant, next_value: Variant) -> Variant:
 		for material in billboard_materials:
 			material.set_shader_parameter("brightness", billboard_brightness)
 
+## the ambient light the billboard is baked in (BiomesBaker.billboard_image()): the lower, the more the crown's own
+## shadow shows in it. A bake's parameter: the billboards are baked again to show it
+@export_range(0.0, 2.0, 0.01) var billboard_ambient: float = 0.3
+
 ## the materials of this entry's billboards drawn now, filled by Biomes
 var billboard_materials: Array[ShaderMaterial] = []
 

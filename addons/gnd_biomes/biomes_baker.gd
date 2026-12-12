@@ -190,7 +190,7 @@ static func billboard(entry: BiomeScatterEntry, index: int, resolution: int, hos
     var source: Dictionary = source_of(entry, index)
     if source.is_empty():
         return null
-    var render: Dictionary = await billboard_image(source["root"], resolution, host)
+    var render: Dictionary = await billboard_image(source["root"], resolution, host, entry.billboard_ambient)
     source["root"].free()
     if render.is_empty():
         return null
@@ -200,8 +200,9 @@ static func billboard(entry: BiomeScatterEntry, index: int, resolution: int, hos
 
 ## The render of [param source_root] (a model, not yet in a tree) as an image of [param resolution] pixels a side, cropped to
 ## its alpha, and the quad's size in metres: {image, quad_size}, {} when the model has no bounds or draws nothing. A
-## SubViewport of [param host] renders it: awaits two frames of [param host]'s tree.
-static func billboard_image(source_root: Node, resolution: int, host: Node) -> Dictionary:
+## SubViewport of [param host] renders it: awaits two frames of [param host]'s tree. Lit by a key light (casting the model's
+## shadow on itself), a fill light and an [param ambient] light (BiomeScatterEntry.billboard_ambient)
+static func billboard_image(source_root: Node, resolution: int, host: Node, ambient: float) -> Dictionary:
     # no rendering server (a headless run): nothing is drawn, and the frame drawn that the await waits for never comes
     if DisplayServer.get_name() == HEADLESS_DISPLAY:
         return {}
@@ -245,15 +246,19 @@ static func billboard_image(source_root: Node, resolution: int, host: Node) -> D
     environment.background_color = Color(0.0, 0.0, 0.0, 0.0)
     environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
     environment.ambient_light_color = Color(1.0, 1.0, 1.0, 1.0)
-    environment.ambient_light_energy = 0.85
+    environment.ambient_light_energy = ambient
 
     var world_environment := WorldEnvironment.new()
     world_environment.environment = environment
     scene_root.add_child(world_environment)
 
+    # the key light casts the crown's shadow on itself: the near model gets it of the sun, a billboard has it baked
+    # (unshadowed, a far forest stood the brighter)
     var key_light := DirectionalLight3D.new()
     key_light.light_energy = 1.35
     key_light.rotation_degrees = Vector3(-42.0, -25.0, 0.0)
+    key_light.shadow_enabled = true
+    key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
     scene_root.add_child(key_light)
 
     var fill_light := DirectionalLight3D.new()
@@ -271,6 +276,7 @@ static func billboard_image(source_root: Node, resolution: int, host: Node) -> D
     scene_root.add_child(camera)
     camera.current = true
     camera.look_at_from_position(camera.position, focus, Vector3.UP)
+    key_light.directional_shadow_max_distance = camera.far
 
     await host.get_tree().process_frame
     await RenderingServer.frame_post_draw

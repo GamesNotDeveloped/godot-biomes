@@ -660,7 +660,8 @@ func _generate_billboard_for_entry(biomes: Biomes, entry: BiomeScatterEntry, ent
         source["root"].free()
         return {"status": "failed"}
 
-    var render_result: Dictionary = await BiomesBaker.billboard_image(source["root"], resolution, self)
+    var render_result: Dictionary = await BiomesBaker.billboard_image(source["root"], resolution, self,
+            entry.billboard_ambient)
     source["root"].free()
     if render_result.is_empty():
         return {"status": "failed"}
