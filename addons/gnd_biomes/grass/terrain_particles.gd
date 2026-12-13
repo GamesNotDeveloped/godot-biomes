@@ -112,8 +112,9 @@ extends Node3D
 		mesh = value
 		_queue_configure()
 
+## The blades' shadow, none by default: a field of blades would be drawn again in every shadow pass of the sun
 @export var shadow_mode: GeometryInstance3D.ShadowCastingSetting = (
-		GeometryInstance3D.ShadowCastingSetting.SHADOW_CASTING_SETTING_ON):
+		GeometryInstance3D.ShadowCastingSetting.SHADOW_CASTING_SETTING_OFF):
 	set(value):
 		shadow_mode = value
 		_queue_configure()

@@ -14,7 +14,7 @@ the game alike.
 * billboards cast no shadow by default (`billboard_shadow_casting`); the models cast as `shadow_casting` says
 * density LOD, shadow meshes, chunk colliders
 * `BiomesGrass` node - grass or grain as GPU particles following the camera, on the textures of its
-  terrain
+  terrain; the blades cast no shadow by default (`shadow_mode`)
 * the Biomes panel in the editor: painting masks, generating billboards, mid meshes and shadow meshes
 * follows the terrain painted in the editor: the chunks under a brush stroke are grown again
 
